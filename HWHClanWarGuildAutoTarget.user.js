@@ -2,7 +2,7 @@
 // @name         HWHClanWarGuildAutoTarget
 // @name:ru      Авто-цели ВГ для гильдии (каскадный подбор целей)
 // @namespace    HWHClanWarGuildAutoTarget
-// @version      4.65
+// @version      4.66
 // @description  Automatically assigns Clan War targets to all guild members based on past full victories (+20 points). Shows building names instead of slot numbers. Caches replays in localStorage. Backup both history and replay cache to file. Accounts for pre-assigned targets. Logs team compositions in alternatives.
 // @description:ru Автоматически назначает цели в Войне Гильдий всем членам гильдии по истории полных побед (+20 очков). В логах показывает названия зданий вместо номеров слотов. Кэширует реплеи в localStorage. Бэкап истории и кэша реплеев в файл. Учитывает цели, уже назначенные генералом до запуска. Показывает составы пачек в альтернативных назначениях.
 // @author       emz13666, Nemo with AI
@@ -149,15 +149,15 @@
 `name=${myMember.name}, myId=${myId}, ` +
 `clanRole=${JSON.stringify(roleRaw)} (type ${typeof roleRaw}) → ` +
 `${can ? 'МОЖЕТ' : 'НЕ МОЖЕТ'}`,
-    can ? 'color: #7fff7f' : 'color: #ff8a80'
-);
-    return can;
-} catch (e) {
-    logDebug('canAssignTargets: error ' + e.message);
-}
-    window.__hwhCWCanAssign = true;
-    return true;
-}
+                can ? 'color: #7fff7f' : 'color: #ff8a80'
+            );
+            return can;
+        } catch (e) {
+            logDebug('canAssignTargets: error ' + e.message);
+        }
+        window.__hwhCWCanAssign = true;
+        return true;
+    }
     /* ================================================================
 /  УТИЛИТЫ
 / ================================================================ */
@@ -216,55 +216,42 @@
         return forms[2];
     }
     function whereLabel(season, day) {
-    return formatDateFromSeasonDay(season, day);
-}
+        return formatDateFromSeasonDay(season, day);
+    }
     function formatDateFromSeasonDay(season, day) {
-    // season = год (YYYY)
-    // day = номер недели * 10 + день недели (1=пн, 2=вт, ..., 7=вс)
-    if (day == null) return `сезон ${season}`;
+        if (day == null) return `сезон ${season}`;
 
-    const weekNum = Math.floor(day / 10);
-    const dayOfWeek = day % 10; // 1=пн, 2=вт, ..., 7=вс
+        const s = parseInt(season, 10);
+        const d = parseInt(day, 10);
 
-    if (weekNum === 0 || dayOfWeek === 0 || dayOfWeek > 7) {
-        // Нестандартный формат - возвращаем как есть
-        return `${season}/${day}`;
+        // season = YYYYWW: 202647 → год 2026, неделя 47
+        const year = Math.floor(s / 100);
+        const week = s % 100;
+
+        // Валидация: год 2000..2100, неделя 1..53, день 1..7
+        if (!Number.isFinite(year) || year < 2000 || year > 2100
+            || !Number.isFinite(week) || week < 1 || week > 53
+            || !Number.isFinite(d) || d < 1 || d > 7) {
+            return `сезон ${season}, день ${day}`;
+        }
+
+        // ISO-неделя: неделя 1 — та, что содержит 4 января
+        // (стандарт ISO 8601; если у игры другая логика — см. ниже)
+        const jan4 = new Date(year, 0, 4);
+        const jan4Dow = jan4.getDay() || 7;           // 1=Пн .. 7=Вс
+        const week1Monday = new Date(jan4);
+        week1Monday.setDate(jan4.getDate() - jan4Dow + 1);
+
+        const targetDate = new Date(week1Monday);
+        targetDate.setDate(week1Monday.getDate() + (week - 1) * 7 + (d - 1));
+
+        const dd   = String(targetDate.getDate()).padStart(2, '0');
+        const mm   = String(targetDate.getMonth() + 1).padStart(2, '0');
+        const yyyy = targetDate.getFullYear();
+        const dow  = ['вс','пн','вт','ср','чт','пт','сб'][targetDate.getDay()];
+
+        return `${dd}.${mm}.${yyyy}, ${dow}`;
     }
-
-    // Первый день года
-    const jan1 = new Date(season, 0, 1);
-
-    // День недели 1 января (0=вс, 1=пн, ..., 6=сб)
-    const jan1DayOfWeek = jan1.getDay();
-
-    // Первый понедельник года
-    let firstMonday;
-    if (jan1DayOfWeek === 0) {
-        // 1 января - воскресенье, первый понедельник - 2 января
-        firstMonday = new Date(season, 0, 2);
-    } else if (jan1DayOfWeek === 1) {
-        // 1 января - понедельник
-        firstMonday = jan1;
-    } else {
-        // Первый понедельник - (9 - jan1DayOfWeek) января
-        firstMonday = new Date(season, 0, 9 - jan1DayOfWeek);
-    }
-
-    // Дата = первый понедельник + (weekNum - 1) недель + (dayOfWeek - 1) дней
-    const targetDate = new Date(firstMonday);
-    targetDate.setDate(firstMonday.getDate() + (weekNum - 1) * 7 + (dayOfWeek - 1));
-
-    // Формат ДД.ММ.ГГГГ
-    const dd = String(targetDate.getDate()).padStart(2, '0');
-    const mm = String(targetDate.getMonth() + 1).padStart(2, '0');
-    const yyyy = targetDate.getFullYear();
-
-    // День недели на русском
-    const dayNames = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
-    const dayName = dayNames[targetDate.getDay()];
-
-    return `${dd}.${mm}.${yyyy}, ${dayName}`;
-}
     /* ================================================================
 /  СОРТИРОВКА ПО НАЗВАНИЮ ЗДАНИЯ
 / ================================================================ */
@@ -1313,12 +1300,63 @@
         if (!document.getElementById('hwh-cw-panel-style')) {
             const style = document.createElement('style');
             style.id = 'hwh-cw-panel-style';
-            style.textContent = `
+style.textContent = `
 .hwh-cw-panel{position:fixed;top:20px;right:20px;width:450px;max-height:70vh;background:rgba(30,25,18,.95);border:2px solid #8a6d3b;border-radius:8px;color:#f3e3bd;font-family:Arial,sans-serif;font-size:12px;z-index:2147483000;box-shadow:0 4px 20px rgba(0,0,0,.5);display:flex;flex-direction:column;pointer-events:auto}
-.hwh-cw-panel.minimized{max-height:42px;overflow:hidden}
-.hwh-cw-panel-header{display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:#3d2e1a;border-bottom:1px solid #8a6d3b;border-radius:6px 6px 0 0;cursor:move;user-select:none}
-.hwh-cw-panel-title{font-weight:bold;font-size:13px;color:#ffd24d}
-.hwh-cw-panel-controls{display:flex;gap:4px}
+.hwh-cw-panel.minimized{max-height:38px;overflow:hidden}
+
+.hwh-cw-panel-header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 10px;
+    background: #3d2e1a;
+    border-bottom: 1px solid #8a6d3b;
+    border-radius: 6px 6px 0 0;
+    cursor: move;
+    user-select: none;
+}
+
+/* В РАЗВЁРНУТОМ виде: title на всю ширину, кнопки — на новую строку */
+.hwh-cw-panel-title {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-weight: bold;
+    font-size: 13px;
+    color: #ffd24d;
+}
+
+.hwh-cw-panel-controls {
+    display: flex;
+    gap: 4px;
+    flex: 0 0 auto;
+    margin-left: auto;
+}
+
+/* В СВЁРНУТОМ виде: title и кнопки в одну строку */
+.hwh-cw-panel.minimized .hwh-cw-panel-header {
+    flex-wrap: nowrap;
+}
+.hwh-cw-panel.minimized .hwh-cw-panel-title {
+    flex: 1 1 auto;
+    width: auto;
+}
+.hwh-cw-panel.minimized .hwh-cw-panel-controls > button {
+    display: none;
+}
+.hwh-cw-panel.minimized .hwh-cw-panel-controls > button.min,
+.hwh-cw-panel.minimized .hwh-cw-panel-controls > button.close {
+    display: inline-block;
+}
+.hwh-cw-panel.minimized .hwh-cw-panel-progress {
+    display: none;
+}
+
 .hwh-cw-panel-btn{background:#5a4628;border:1px solid #8a6d3b;color:#f3e3bd;width:22px;height:22px;border-radius:3px;cursor:pointer;font-size:12px;line-height:1;padding:0}
 .hwh-cw-panel-btn:hover{background:#7a5f38}
 .hwh-cw-panel-btn.close:hover{background:#a8322b}
@@ -1334,172 +1372,172 @@
 .hwh-cw-log-line.highlight{color:#fff;background:rgba(138,109,59,.3);font-weight:bold}
 .hwh-cw-log-line.team-names{color:#ffd24d;font-style:italic;font-size:11px;padding-left:12px}
 `;
-    document.head.appendChild(style);
-}
-    panel = document.createElement('div');
-    panel.className = 'hwh-cw-panel';
-    panel.addEventListener('mousedown', () => cancelAutoClose(true));
-    panel.addEventListener('mouseenter', () => cancelAutoClose(true));
-    const header = document.createElement('div');
-    header.className = 'hwh-cw-panel-header';
-    panelTitle = document.createElement('div');
-    panelTitle.className = 'hwh-cw-panel-title';
-    panelTitle.textContent = '🎯 Авто-цели ВГ (каскад)';
-    const controls = document.createElement('div');
-    controls.className = 'hwh-cw-panel-controls';
-    const actionBtn = document.createElement('button');
-    actionBtn.className = 'hwh-cw-panel-btn';
-    actionBtn.textContent = '🎯';
-    actionBtn.title = 'Меню действий (Авто-цели)';
-    actionBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        cancelAutoClose();
-        showMainActionMenu();
-    });
-    controls.appendChild(actionBtn);
-    const exportBtn = document.createElement('button');
-    exportBtn.className = 'hwh-cw-panel-btn';
-    exportBtn.textContent = '💾';
-    exportBtn.title = 'Бэкап: история + кэш реплеев + назначения';
-    exportBtn.addEventListener('click', (e) => { e.stopPropagation(); cancelAutoClose(); exportHistory(); });
-    controls.appendChild(exportBtn);
-    const importBtn = document.createElement('button');
-    importBtn.className = 'hwh-cw-panel-btn';
-    importBtn.textContent = '📂';
-    importBtn.title = 'Импорт бэкапа (с мержем)';
-    importBtn.addEventListener('click', (e) => { e.stopPropagation(); cancelAutoClose(); importHistory(); });
-    controls.appendChild(importBtn);
-    altBtn = document.createElement('button');
-    altBtn.className = 'hwh-cw-panel-btn';
-    altBtn.textContent = '⚔️';
-    altBtn.title = 'Альтернативные назначения';
-    altBtn.disabled = true;
-    controls.appendChild(altBtn);
-    enrichBtn = document.createElement('button');
-    enrichBtn.className = 'hwh-cw-panel-btn';
-    if (replayLoadRunning) {
-        enrichBtn.textContent = '⏹️';
-        enrichBtn.title = 'Остановить загрузку реплеев';
-    } else {
-        enrichBtn.textContent = '🔧';
-        enrichBtn.title = 'Загрузить новые дни + все реплеи (повторное нажатие — остановка)';
-    }
-    enrichBtn.addEventListener('click', async (e) => {
-        e.stopPropagation(); cancelAutoClose();
-        await toggleReplayLoad();
-    });
-    controls.appendChild(enrichBtn);
-    probabilityCalcBtn = document.createElement('button');
-    probabilityCalcBtn.className = 'hwh-cw-panel-btn';
-    if (probabilityCalcRunning) {
-        probabilityCalcBtn.textContent = '⏹️';
-        probabilityCalcBtn.title = 'Остановить расчёт вероятностей';
-    } else {
-        probabilityCalcBtn.textContent = '🎲';
-        probabilityCalcBtn.title = 'Рассчитать вероятности для боёв без шанса (повторное нажатие — остановка)';
-    }
-    probabilityCalcBtn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        cancelAutoClose();
-        await toggleProbabilityCalc();
-    });
-    controls.appendChild(probabilityCalcBtn);
-    const showBtn = document.createElement('button');
-    showBtn.className = 'hwh-cw-panel-btn';
-    showBtn.textContent = '📋';
-    showBtn.title = 'Все назначения';
-    showBtn.addEventListener('click', async (e) => {
-        e.stopPropagation(); cancelAutoClose();
-        if (window.__hwhCWLastInfo && window.__hwhCWLastInfo.mode !== 'crossClanWar') {
-            const i = window.__hwhCWLastInfo;
-            await showTodayAssignments(i.season, i.day);
+            document.head.appendChild(style);
+        }
+        panel = document.createElement('div');
+        panel.className = 'hwh-cw-panel';
+        panel.addEventListener('mousedown', () => cancelAutoClose(true));
+        panel.addEventListener('mouseenter', () => cancelAutoClose(true));
+        const header = document.createElement('div');
+        header.className = 'hwh-cw-panel-header';
+        panelTitle = document.createElement('div');
+        panelTitle.className = 'hwh-cw-panel-title';
+        panelTitle.textContent = '🎯 Авто-цели ВГ (каскад)';
+        const controls = document.createElement('div');
+        controls.className = 'hwh-cw-panel-controls';
+        const actionBtn = document.createElement('button');
+        actionBtn.className = 'hwh-cw-panel-btn';
+        actionBtn.textContent = '🎯';
+        actionBtn.title = 'Меню действий (Авто-цели)';
+        actionBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            cancelAutoClose();
+            showMainActionMenu();
+        });
+        controls.appendChild(actionBtn);
+        const exportBtn = document.createElement('button');
+        exportBtn.className = 'hwh-cw-panel-btn';
+        exportBtn.textContent = '💾';
+        exportBtn.title = 'Бэкап: история + кэш реплеев + назначения';
+        exportBtn.addEventListener('click', (e) => { e.stopPropagation(); cancelAutoClose(); exportHistory(); });
+        controls.appendChild(exportBtn);
+        const importBtn = document.createElement('button');
+        importBtn.className = 'hwh-cw-panel-btn';
+        importBtn.textContent = '📂';
+        importBtn.title = 'Импорт бэкапа (с мержем)';
+        importBtn.addEventListener('click', (e) => { e.stopPropagation(); cancelAutoClose(); importHistory(); });
+        controls.appendChild(importBtn);
+        altBtn = document.createElement('button');
+        altBtn.className = 'hwh-cw-panel-btn';
+        altBtn.textContent = '⚔️';
+        altBtn.title = 'Альтернативные назначения';
+        altBtn.disabled = true;
+        controls.appendChild(altBtn);
+        enrichBtn = document.createElement('button');
+        enrichBtn.className = 'hwh-cw-panel-btn';
+        if (replayLoadRunning) {
+            enrichBtn.textContent = '⏹️';
+            enrichBtn.title = 'Остановить загрузку реплеев';
         } else {
-            logPanel('⚠️ Сначала запустите назначение', 'warn');
+            enrichBtn.textContent = '🔧';
+            enrichBtn.title = 'Загрузить новые дни + все реплеи (повторное нажатие — остановка)';
         }
-    });
-    controls.appendChild(showBtn);
-    const myBtn = document.createElement('button');
-    myBtn.className = 'hwh-cw-panel-btn';
-    myBtn.textContent = '📌';
-    myBtn.title = 'Мои невыполненные назначения';
-    myBtn.addEventListener('click', async (e) => {
-        e.stopPropagation(); cancelAutoClose();
-        if (!window.__hwhCWLastInfo || window.__hwhCWLastInfo.mode === 'crossClanWar') {
-            logPanel('⚠️ Сначала запустите назначение', 'warn'); return;
+        enrichBtn.addEventListener('click', async (e) => {
+            e.stopPropagation(); cancelAutoClose();
+            await toggleReplayLoad();
+        });
+        controls.appendChild(enrichBtn);
+        probabilityCalcBtn = document.createElement('button');
+        probabilityCalcBtn.className = 'hwh-cw-panel-btn';
+        if (probabilityCalcRunning) {
+            probabilityCalcBtn.textContent = '⏹️';
+            probabilityCalcBtn.title = 'Остановить расчёт вероятностей';
+        } else {
+            probabilityCalcBtn.textContent = '🎲';
+            probabilityCalcBtn.title = 'Рассчитать вероятности для боёв без шанса (повторное нажатие — остановка)';
         }
-        const { season, day } = window.__hwhCWLastInfo;
-        const { pending, completed, reassigned } = await getMyPendingAssignments(season, day);
-        if (pending.length === 0 && reassigned.length === 0) {
-            let msg = 'У вас нет невыполненных назначений.';
-            if (completed.length > 0) msg += `<br>Выполнено: ${completed.length}.`;
-            await popup.confirm(msg, [{ msg: 'Ок', result: 0, color: 'green' }]);
-            return;
-        }
-        const total = pending.length + completed.length;
-        const html = buildAssignmentsHtml(pending, season, day, total, reassigned, true);
-        const buttons = [];
-        if (pending.length > 0) {
-            buttons.push({ msg: '📋 Скопировать', result: 'copy', color: 'green' });
-        }
-        buttons.push({ msg: 'Ок', result: 'ok', isCancel: true });
-        const answer = await popup.confirm(html, buttons);
-        if (answer === 'copy') copyAssignmentsToClipboard(pending, season, day);
-    });
-    controls.appendChild(myBtn);
-    const exportAssignBtn = document.createElement('button');
-    exportAssignBtn.className = 'hwh-cw-panel-btn';
-    exportAssignBtn.textContent = '📤';
-    exportAssignBtn.title = 'Экспорт назначений в файл';
-    exportAssignBtn.addEventListener('click', (e) => { e.stopPropagation(); cancelAutoClose(); exportAssignments(); });
-    controls.appendChild(exportAssignBtn);
-    const sizeBtn = document.createElement('button');
-    sizeBtn.className = 'hwh-cw-panel-btn';
-    sizeBtn.textContent = '📊';
-    sizeBtn.title = 'Размер IndexedDB + архивация';
-    sizeBtn.addEventListener('click', async (e) => { e.stopPropagation(); cancelAutoClose(); await checkAndArchiveAssignments(); });
-    controls.appendChild(sizeBtn);
-    const settingsBtn = document.createElement('button');
-    settingsBtn.className = 'hwh-cw-panel-btn';
-    settingsBtn.textContent = '⚙️';
-    settingsBtn.title = 'Настройки';
-    settingsBtn.addEventListener('click', async (e) => {
-        e.stopPropagation(); cancelAutoClose();
-        await showSettings();
-    });
-    controls.appendChild(settingsBtn);
-const minBtn = document.createElement('button');
-minBtn.className = 'hwh-cw-panel-btn';
-minBtn.textContent = '➖';
-minBtn.title = 'Свернуть/развернуть панель';
-minBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    cancelAutoClose();
-    panelMinimized = !panelMinimized;
-    panel.classList.toggle('minimized', panelMinimized);
-    minBtn.textContent = panelMinimized ? '➕' : '➖';
-});
-controls.appendChild(minBtn);
-    const closeBtn = document.createElement('button');
-    closeBtn.className = 'hwh-cw-panel-btn close';
-    closeBtn.textContent = '✕';
-    closeBtn.title = 'Закрыть';
-    closeBtn.addEventListener('click', (e) => { e.stopPropagation(); destroyPanel(); });
-    controls.appendChild(closeBtn);
-    header.appendChild(panelTitle);
-    header.appendChild(controls);
-    const progress = document.createElement('div');
-    progress.className = 'hwh-cw-panel-progress';
-    panelProgress = document.createElement('div');
-    panelProgress.className = 'hwh-cw-panel-progress-bar';
-    progress.appendChild(panelProgress);
-    panelLog = document.createElement('div');
-    panelLog.className = 'hwh-cw-panel-body';
-    panel.appendChild(header);
-    panel.appendChild(progress);
-    panel.appendChild(panelLog);
-    document.body.appendChild(panel);
-    makeDraggable(panel, header);
-}
+        probabilityCalcBtn.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            cancelAutoClose();
+            await toggleProbabilityCalc();
+        });
+        controls.appendChild(probabilityCalcBtn);
+        const showBtn = document.createElement('button');
+        showBtn.className = 'hwh-cw-panel-btn';
+        showBtn.textContent = '📋';
+        showBtn.title = 'Все назначения';
+        showBtn.addEventListener('click', async (e) => {
+            e.stopPropagation(); cancelAutoClose();
+            if (window.__hwhCWLastInfo && window.__hwhCWLastInfo.mode !== 'crossClanWar') {
+                const i = window.__hwhCWLastInfo;
+                await showTodayAssignments(i.season, i.day);
+            } else {
+                logPanel('⚠️ Сначала запустите назначение', 'warn');
+            }
+        });
+        controls.appendChild(showBtn);
+        const myBtn = document.createElement('button');
+        myBtn.className = 'hwh-cw-panel-btn';
+        myBtn.textContent = '📌';
+        myBtn.title = 'Мои невыполненные назначения';
+        myBtn.addEventListener('click', async (e) => {
+            e.stopPropagation(); cancelAutoClose();
+            if (!window.__hwhCWLastInfo || window.__hwhCWLastInfo.mode === 'crossClanWar') {
+                logPanel('⚠️ Сначала запустите назначение', 'warn'); return;
+            }
+            const { season, day } = window.__hwhCWLastInfo;
+            const { pending, completed, reassigned } = await getMyPendingAssignments(season, day);
+            if (pending.length === 0 && reassigned.length === 0) {
+                let msg = 'У вас нет невыполненных назначений.';
+                if (completed.length > 0) msg += `<br>Выполнено: ${completed.length}.`;
+                await popup.confirm(msg, [{ msg: 'Ок', result: 0, color: 'green' }]);
+                return;
+            }
+            const total = pending.length + completed.length;
+            const html = buildAssignmentsHtml(pending, season, day, total, reassigned, true);
+            const buttons = [];
+            if (pending.length > 0) {
+                buttons.push({ msg: '📋 Скопировать', result: 'copy', color: 'green' });
+            }
+            buttons.push({ msg: 'Ок', result: 'ok', isCancel: true });
+            const answer = await popup.confirm(html, buttons);
+            if (answer === 'copy') copyAssignmentsToClipboard(pending, season, day);
+        });
+        controls.appendChild(myBtn);
+        const exportAssignBtn = document.createElement('button');
+        exportAssignBtn.className = 'hwh-cw-panel-btn';
+        exportAssignBtn.textContent = '📤';
+        exportAssignBtn.title = 'Экспорт назначений в файл';
+        exportAssignBtn.addEventListener('click', (e) => { e.stopPropagation(); cancelAutoClose(); exportAssignments(); });
+        controls.appendChild(exportAssignBtn);
+        const sizeBtn = document.createElement('button');
+        sizeBtn.className = 'hwh-cw-panel-btn';
+        sizeBtn.textContent = '📊';
+        sizeBtn.title = 'Размер IndexedDB + архивация';
+        sizeBtn.addEventListener('click', async (e) => { e.stopPropagation(); cancelAutoClose(); await checkAndArchiveAssignments(); });
+        controls.appendChild(sizeBtn);
+        const settingsBtn = document.createElement('button');
+        settingsBtn.className = 'hwh-cw-panel-btn';
+        settingsBtn.textContent = '⚙️';
+        settingsBtn.title = 'Настройки';
+        settingsBtn.addEventListener('click', async (e) => {
+            e.stopPropagation(); cancelAutoClose();
+            await showSettings();
+        });
+        controls.appendChild(settingsBtn);
+        const minBtn = document.createElement('button');
+        minBtn.className = 'hwh-cw-panel-btn min';
+        minBtn.textContent = '➖';
+        minBtn.title = 'Свернуть/развернуть панель';
+        minBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            cancelAutoClose();
+            panelMinimized = !panelMinimized;
+            panel.classList.toggle('minimized', panelMinimized);
+            minBtn.textContent = panelMinimized ? '➕' : '➖';
+        });
+        controls.appendChild(minBtn);
+        const closeBtn = document.createElement('button');
+        closeBtn.className = 'hwh-cw-panel-btn close';
+        closeBtn.textContent = '✕';
+        closeBtn.title = 'Закрыть';
+        closeBtn.addEventListener('click', (e) => { e.stopPropagation(); destroyPanel(); });
+        controls.appendChild(closeBtn);
+        header.appendChild(panelTitle);
+        header.appendChild(controls);
+        const progress = document.createElement('div');
+        progress.className = 'hwh-cw-panel-progress';
+        panelProgress = document.createElement('div');
+        panelProgress.className = 'hwh-cw-panel-progress-bar';
+        progress.appendChild(panelProgress);
+        panelLog = document.createElement('div');
+        panelLog.className = 'hwh-cw-panel-body';
+        panel.appendChild(header);
+        panel.appendChild(progress);
+        panel.appendChild(panelLog);
+        document.body.appendChild(panel);
+        makeDraggable(panel, header);
+    }
     function destroyPanel() {
         cancelAutoClose();
         if (panel) {
@@ -1626,14 +1664,14 @@ controls.appendChild(minBtn);
             logPanel(
 `📊 Состояние БД: дней в истории — ${histDays}, ` +
 `реплеев — ${total} (полных: ${full}, неполных: ${partial})`,
-    type
-);
-    return { total, full, partial, histDays };
-} catch (e) {
-    logDebug('logReplayCacheStats: ' + e.message);
-    return { total: 0, full: 0, partial: 0, histDays: 0 };
-}
-}
+                type
+            );
+            return { total, full, partial, histDays };
+        } catch (e) {
+            logDebug('logReplayCacheStats: ' + e.message);
+            return { total: 0, full: 0, partial: 0, histDays: 0 };
+        }
+    }
     /* ================================================================
 /  ИНДЕКС ПАЧЕК
 / ================================================================ */
@@ -1769,15 +1807,15 @@ controls.appendChild(minBtn);
 `⚠️ Сработало ограничение на единовременную загрузку реплеев: ${maxNew}. ` +
 `Не все реплеи догрузились, остались необновлённые записи. ` +
 `Запустите назначение целей ещё раз или загрузите все реплеи кнопкой 🔧.`,
-    'warn'
-);
-}
-    return {
-        idxByHeroes, idxByFull, defenderIdxByHeroes, defenderIdxByFull,
-        enrichedCount, enrichedKeys, skippedNoData, cancelled,
-        maxNew,
-    };
-}
+                'warn'
+            );
+        }
+        return {
+            idxByHeroes, idxByFull, defenderIdxByHeroes, defenderIdxByFull,
+            enrichedCount, enrichedKeys, skippedNoData, cancelled,
+            maxNew,
+        };
+    }
     /* ================================================================
 /  ОБОГАЩЕНИЕ КЭША РЕПЛЕЕВ
 / ================================================================ */
@@ -2153,29 +2191,29 @@ controls.appendChild(minBtn);
 `рассчитано: ${calculated}, ` +
 `недоступно: ${unavailable} (→13%), ` +
 `симуляция упала: ${simFailed} (пропущено)`,
-    'success'
-);
+                'success'
+            );
 
-    if (probabilityCalcCancelFlag) {
-        setPanelTitle('⏹️ Остановлено');
-    } else {
-        setPanelTitle('✅ Расчёт завершён');
+            if (probabilityCalcCancelFlag) {
+                setPanelTitle('⏹️ Остановлено');
+            } else {
+                setPanelTitle('✅ Расчёт завершён');
+            }
+            setProgress(100);
+        } catch (e) {
+            logPanel('❌ Ошибка расчёта вероятностей: ' + e.message, 'error');
+            setPanelTitle('❌ Ошибка');
+        } finally {
+            probabilityCalcRunning = false;
+            probabilityCalcCancelFlag = false;
+            if (probabilityCalcBtn) {
+                probabilityCalcBtn.textContent = '🎲';
+                probabilityCalcBtn.disabled = false;
+                probabilityCalcBtn.title = 'Рассчитать вероятности для боёв без шанса (повторное нажатие — остановка)';
+            }
+            scheduleAutoClose();
+        }
     }
-    setProgress(100);
-} catch (e) {
-    logPanel('❌ Ошибка расчёта вероятностей: ' + e.message, 'error');
-    setPanelTitle('❌ Ошибка');
-} finally {
-    probabilityCalcRunning = false;
-    probabilityCalcCancelFlag = false;
-    if (probabilityCalcBtn) {
-        probabilityCalcBtn.textContent = '🎲';
-        probabilityCalcBtn.disabled = false;
-        probabilityCalcBtn.title = 'Рассчитать вероятности для боёв без шанса (повторное нажатие — остановка)';
-    }
-    scheduleAutoClose();
-}
-}
     /* ================================================================
 /  ГИДРАТАЦИЯ СТАРЫХ НАЗНАЧЕНИЙ
 / ================================================================ */
@@ -2327,113 +2365,113 @@ controls.appendChild(minBtn);
                     logPanel(
 `⚠️ Сработало ограничение на единовременную загрузку реплеев: ${enrichIndexes.maxNew}. ` +
 `Не все реплеи догрузились. Догрузите кнопкой 🔧.`,
-    'warn'
-);
-}
-    if (stats.partial > 0) {
-        logPanel(
+                        'warn'
+                    );
+                }
+                if (stats.partial > 0) {
+                    logPanel(
 `📼 Реплеи неполные: ${stats.partial} из ${stats.total} без полного состава. ` +
 `Догрузите кнопкой 🔧 — тогда матчи будут точнее.`,
-    'warn'
-);
-}
-    scheduleAutoClose();
-    return;
-}
-    logPanel('📜 Обновление базы истории ВГ...', 'info');
-    setProgress(6);
-    let mergedHistory = await loadHistory();
-    try {
-        const historyList = await Caller.send('clanWarGetAvailableHistory');
-        if (historyList?.history?.length) {
-            const newDataToMerge = {};
-            let loadedDays = 0;
-            for (const hist of historyList.history) {
-                try {
-                    const dayHistory = await Caller.send({
-                        name: 'clanWarGetDayHistory',
-                        args: { season: parseInt(hist.season), day: parseInt(hist.day) }
-                    });
-                    if (dayHistory?.attack) {
-                        newDataToMerge[`${hist.season}_${hist.day}`] = dayHistory.attack;
-                    }
-                    loadedDays++;
-                    setProgress(6 + (loadedDays / historyList.history.length) * 12);
-                    await sleep(100);
-                } catch (e) {
-                    logPanel(`Не удалось загрузить ВГ ${formatDateFromSeasonDay(parseInt(hist.season), parseInt(hist.day))}`, 'warn');
-                }
+            'warn'
+        );
+    }
+                scheduleAutoClose();
+                return;
             }
-            mergedHistory = await mergeAndSaveHistory(newDataToMerge);
-        }
-    } catch (e) {
-        logPanel('⚠️ Не удалось обновить историю ВГ: ' + e.message, 'warn');
-    }
-    const overallAssigned = [];
-    let progressBase = 30;
-    let lastIndexes = null;
-    for (const modeInfo of activeModes) {
-        setProgress(progressBase);
-        logPanel(`━━━ Режим: ${WAR_MODE_LABEL} ━━━`, 'highlight');
-        const res = await autoAssignForMode(modeInfo, mergedHistory);
-        overallAssigned.push(...res.assigned);
-        if (res.indexes) lastIndexes = res.indexes;
-        progressBase += 60;
-    }
-    setProgress(100);
-    logPanel('━'.repeat(30), 'info');
-    logPanel(
+            logPanel('📜 Обновление базы истории ВГ...', 'info');
+            setProgress(6);
+            let mergedHistory = await loadHistory();
+            try {
+                const historyList = await Caller.send('clanWarGetAvailableHistory');
+                if (historyList?.history?.length) {
+                    const newDataToMerge = {};
+                    let loadedDays = 0;
+                    for (const hist of historyList.history) {
+                        try {
+                            const dayHistory = await Caller.send({
+                                name: 'clanWarGetDayHistory',
+                                args: { season: parseInt(hist.season), day: parseInt(hist.day) }
+                            });
+                            if (dayHistory?.attack) {
+                                newDataToMerge[`${hist.season}_${hist.day}`] = dayHistory.attack;
+                            }
+                            loadedDays++;
+                            setProgress(6 + (loadedDays / historyList.history.length) * 12);
+                            await sleep(100);
+                        } catch (e) {
+                            logPanel(`Не удалось загрузить ВГ ${formatDateFromSeasonDay(parseInt(hist.season), parseInt(hist.day))}`, 'warn');
+                        }
+                    }
+                    mergedHistory = await mergeAndSaveHistory(newDataToMerge);
+                }
+            } catch (e) {
+                logPanel('⚠️ Не удалось обновить историю ВГ: ' + e.message, 'warn');
+            }
+            const overallAssigned = [];
+            let progressBase = 30;
+            let lastIndexes = null;
+            for (const modeInfo of activeModes) {
+                setProgress(progressBase);
+                logPanel(`━━━ Режим: ${WAR_MODE_LABEL} ━━━`, 'highlight');
+                const res = await autoAssignForMode(modeInfo, mergedHistory);
+                overallAssigned.push(...res.assigned);
+                if (res.indexes) lastIndexes = res.indexes;
+                progressBase += 60;
+            }
+            setProgress(100);
+            logPanel('━'.repeat(30), 'info');
+            logPanel(
 `🏁 Итого: ${overallAssigned.length} ${plural(overallAssigned.length, ['назначение', 'назначения', 'назначений'])}`,
-    'highlight'
-);
-    setPanelTitle(`🎯 Готово: ${overallAssigned.length} ${plural(overallAssigned.length, ['назначение', 'назначения', 'назначений'])}`);
-    await checkStorageSize();
-    const stats = await logReplayCacheStats();
-    if (lastIndexes && lastIndexes.skippedNoData > 0) {
-        logPanel(
+                'highlight'
+            );
+            setPanelTitle(`🎯 Готово: ${overallAssigned.length} ${plural(overallAssigned.length, ['назначение', 'назначения', 'назначений'])}`);
+            await checkStorageSize();
+            const stats = await logReplayCacheStats();
+            if (lastIndexes && lastIndexes.skippedNoData > 0) {
+                logPanel(
 `⚠️ Сработало ограничение на единовременную загрузку реплеев: ${lastIndexes.maxNew}. ` +
 `Не все реплеи догрузились, остались необновлённые записи. ` +
 `Запустите назначение целей ещё раз или загрузите все реплеи кнопкой 🔧.`,
-    'warn'
-);
-}
-    if (stats.partial > 0) {
-        logPanel(
+            'warn'
+        );
+    }
+            if (stats.partial > 0) {
+                logPanel(
 `📼 Реплеи неполные: ${stats.partial} из ${stats.total} без полного состава. ` +
 `Догрузите кнопкой 🔧 — тогда матчи будут точнее.`,
-    'warn'
-);
-}
-    const cw = activeModes[0];
-    window.__hwhCWLastInfo = {
-        mode: WAR_MODE_CLAN,
-        season: String(cw.season),
-        day: parseInt(cw.day, 10),
-        league: cw.league,
-    };
-    localStorage.setItem('HWH_CW_LastInfo', JSON.stringify(window.__hwhCWLastInfo));
-    const noUnits = overallAssigned.filter(a =>
-                                           !a.attackerUnits?.length || !a.defenderUnits?.length
-                                          );
-    if (noUnits.length > 0) {
-        logPanel(
+                    'warn'
+                );
+            }
+            const cw = activeModes[0];
+            window.__hwhCWLastInfo = {
+                mode: WAR_MODE_CLAN,
+                season: String(cw.season),
+                day: parseInt(cw.day, 10),
+                league: cw.league,
+            };
+            localStorage.setItem('HWH_CW_LastInfo', JSON.stringify(window.__hwhCWLastInfo));
+            const noUnits = overallAssigned.filter(a =>
+                                                   !a.attackerUnits?.length || !a.defenderUnits?.length
+                                                  );
+            if (noUnits.length > 0) {
+                logPanel(
 `⚠️ ${noUnits.length} ${plural(noUnits.length, ['назначение', 'назначения', 'назначений'])} без полного состава пачек`,
-    'warn'
-);
-    logPanel('💡 Запустите загрузку реплеев вручную: кнопка 🔧 на панели', 'warn');
-    await popup.confirm(
+            'warn'
+        );
+        logPanel('💡 Запустите загрузку реплеев вручную: кнопка 🔧 на панели', 'warn');
+        await popup.confirm(
 `⚠️ В ${noUnits.length} ${plural(noUnits.length, ['назначении', 'назначениях', 'назначениях'])} нет полного состава пачек.<br><br>` +
 `Запустите загрузку реплеев вручную — кнопка <b>🔧</b> на панели.<br>` +
 `Повторное нажатие кнопки остановит загрузку.`,
-    [{ msg: 'Ок', result: 0, color: 'green' }]
-);
-}
-} catch (error) {
-    logPanel(`💥 Критическая ошибка: ${error.message}`, 'error');
-    setPanelTitle('🎯 Ошибка');
-}
-    scheduleAutoClose();
-}
+        [{ msg: 'Ок', result: 0, color: 'green' }]
+    );
+    }
+        } catch (error) {
+            logPanel(`💥 Критическая ошибка: ${error.message}`, 'error');
+            setPanelTitle('🎯 Ошибка');
+        }
+        scheduleAutoClose();
+    }
     /* ================================================================
 /  НАЗНАЧЕНИЕ ЦЕЛЕЙ ДЛЯ ВГ
 / ================================================================ */
@@ -2464,462 +2502,462 @@ controls.appendChild(minBtn);
         }
         logPanel(
 `${logPrefix} ${modeLabel}: сезон ${season}, день ${day}` +
-    (league != null ? `, лига: ${league == 1 ? 'Золотая' : 'Серебряная'}` : ''),
-    'info'
-);
-    const enemyUserIds = new Set();
-    for (const slot of Object.values(enemySlots)) {
-        if (slot.user?.id) enemyUserIds.add(String(slot.user.id));
-    }
-    const alreadyAttackedToday = new Set();
-    const attackedTodayCount = new Map();
-    try {
-        const t = await Caller.send({
-            name: 'clanWarGetDayHistory',
-            args: { season: parseInt(season), day: parseInt(day) }
-        });
-        const todayBattles = t?.attack || [];
-        for (const battle of todayBattles) {
-            const defId = String(battle.defenderId);
-            const atkId = String(battle.attackerId || '0');
-            const slotId = battle.slotId;
-            if (atkId && atkId !== '0' && atkId !== 'null' && atkId !== 'undefined') {
-                attackedTodayCount.set(atkId, (attackedTodayCount.get(atkId) || 0) + 1);
-            }
-            if (enemyUserIds.has(defId)) {
-                alreadyAttackedToday.add(slotId ? `${defId}_${slotId}` : defId);
-                const defName = memberNames[defId] || defId;
-                const atkName = memberNames[atkId] || atkId;
-                const slotInfo = slotId ? ` (слот ${slotId})` : '';
-                logPanel(`🛡️ ${defName}${slotInfo}: атакован сегодня (${atkName})`, 'warn');
-            }
+            (league != null ? `, лига: ${league == 1 ? 'Золотая' : 'Серебряная'}` : ''),
+            'info'
+        );
+        const enemyUserIds = new Set();
+        for (const slot of Object.values(enemySlots)) {
+            if (slot.user?.id) enemyUserIds.add(String(slot.user.id));
         }
-    } catch (e) { logDebug('alreadyAttackedToday: ' + e.message); }
-    const totalAttacksToday = [...attackedTodayCount.values()].reduce((a, b) => a + b, 0);
-    logPanel(
+        const alreadyAttackedToday = new Set();
+        const attackedTodayCount = new Map();
+        try {
+            const t = await Caller.send({
+                name: 'clanWarGetDayHistory',
+                args: { season: parseInt(season), day: parseInt(day) }
+            });
+            const todayBattles = t?.attack || [];
+            for (const battle of todayBattles) {
+                const defId = String(battle.defenderId);
+                const atkId = String(battle.attackerId || '0');
+                const slotId = battle.slotId;
+                if (atkId && atkId !== '0' && atkId !== 'null' && atkId !== 'undefined') {
+                    attackedTodayCount.set(atkId, (attackedTodayCount.get(atkId) || 0) + 1);
+                }
+                if (enemyUserIds.has(defId)) {
+                    alreadyAttackedToday.add(slotId ? `${defId}_${slotId}` : defId);
+                    const defName = memberNames[defId] || defId;
+                    const atkName = memberNames[atkId] || atkId;
+                    const slotInfo = slotId ? ` (слот ${slotId})` : '';
+                    logPanel(`🛡️ ${defName}${slotInfo}: атакован сегодня (${atkName})`, 'warn');
+                }
+            }
+        } catch (e) { logDebug('alreadyAttackedToday: ' + e.message); }
+        const totalAttacksToday = [...attackedTodayCount.values()].reduce((a, b) => a + b, 0);
+        logPanel(
 `🛡️ ${modeLabel}: атаковано сегодня ${alreadyAttackedToday.size} защитн., атак всего: ${totalAttacksToday}, ` +
 `уникальных атакующих: ${attackedTodayCount.size}`,
-    'info'
-);
-    const preAssignedTries = new Map();
-    for (const [slotIdStr, slotData] of Object.entries(enemySlots)) {
-        const slotId = parseInt(slotIdStr);
-        if (!slotData.user) continue;
-        if (slotData.status !== 'ready') continue;
-        const defId = String(slotData.user.id);
-        if (alreadyAttackedToday.has(`${defId}_${slotId}`) || alreadyAttackedToday.has(defId)) continue;
-        const raw = String(slotData.targetMarkingUserId || '0');
-        const markerId = (raw !== '0' && raw !== 'null' && raw !== 'undefined') ? raw : '0';
-        const attackerId = String(slotData.attackerId || '0');
-        if (markerId !== '0') {
-            preAssignedTries.set(markerId, (preAssignedTries.get(markerId) || 0) + 1);
+        'info'
+    );
+        const preAssignedTries = new Map();
+        for (const [slotIdStr, slotData] of Object.entries(enemySlots)) {
+            const slotId = parseInt(slotIdStr);
+            if (!slotData.user) continue;
+            if (slotData.status !== 'ready') continue;
+            const defId = String(slotData.user.id);
+            if (alreadyAttackedToday.has(`${defId}_${slotId}`) || alreadyAttackedToday.has(defId)) continue;
+            const raw = String(slotData.targetMarkingUserId || '0');
+            const markerId = (raw !== '0' && raw !== 'null' && raw !== 'undefined') ? raw : '0';
+            const attackerId = String(slotData.attackerId || '0');
+            if (markerId !== '0') {
+                preAssignedTries.set(markerId, (preAssignedTries.get(markerId) || 0) + 1);
+            }
+            if (attackerId !== '0' && attackerId !== 'null' && attackerId !== 'undefined' && attackerId !== markerId) {
+                preAssignedTries.set(attackerId, (preAssignedTries.get(attackerId) || 0) + 1);
+            }
         }
-        if (attackerId !== '0' && attackerId !== 'null' && attackerId !== 'undefined' && attackerId !== markerId) {
-            preAssignedTries.set(attackerId, (preAssignedTries.get(attackerId) || 0) + 1);
+        const guildMembers = [];
+        let totalTries = 0;
+        for (const userId of Object.keys(clanTries)) {
+            if (userId === 'clan') continue;
+            const info = parseClanTries(clanTries[userId]);
+            const marked = preAssignedTries.get(userId) || 0;
+            const alreadyAttacked = attackedTodayCount.get(userId) || 0;
+            const total = Math.min(2, info.heroes + info.titans);
+            const available = Math.max(0, total - marked);
+            guildMembers.push({
+                id: userId, total, available,
+                alreadyUsed: marked,
+                alreadyAttacked,
+                _raw: clanTries[userId],
+            });
+            if (available > 0) totalTries += available;
         }
-    }
-    const guildMembers = [];
-    let totalTries = 0;
-    for (const userId of Object.keys(clanTries)) {
-        if (userId === 'clan') continue;
-        const info = parseClanTries(clanTries[userId]);
-        const marked = preAssignedTries.get(userId) || 0;
-        const alreadyAttacked = attackedTodayCount.get(userId) || 0;
-        const total = Math.min(2, info.heroes + info.titans);
-        const available = Math.max(0, total - marked);
-        guildMembers.push({
-            id: userId, total, available,
-            alreadyUsed: marked,
-            alreadyAttacked,
-            _raw: clanTries[userId],
-        });
-        if (available > 0) totalTries += available;
-    }
-    guildMembers.sort((a, b) => b.available - a.available);
-    if (guildMembers.filter(m => m.available > 0).length === 0) {
-        logPanel(`⚠️ ${modeLabel}: нет попыток для атаки.`, 'warn');
+        guildMembers.sort((a, b) => b.available - a.available);
+        if (guildMembers.filter(m => m.available > 0).length === 0) {
+            logPanel(`⚠️ ${modeLabel}: нет попыток для атаки.`, 'warn');
+            for (const m of guildMembers) {
+                if (m.alreadyUsed === 0 && m.total === 0) continue;
+                const nm = memberNames[m.id] || m.id;
+                const totalAll = m.total + m.alreadyUsed;
+                if (m.alreadyUsed > m.total) {
+                    logPanel(
+`👤 ${nm}: ⚠️ ПЕРЕГРУЗ — назначено ${m.alreadyUsed} при остатке попыток ${m.total}. ` +
+`Снимите лишние метки (кнопка ❌ Снять ВГ).`,
+                        'error'
+                    );
+                } else {
+                    logPanel(
+`👤 ${nm}: свободно 0/${totalAll} ` +
+`(назначено: ${m.alreadyUsed}, атаковано сегодня: ${m.alreadyAttacked})`,
+                        'warn'
+                    );
+                }
+            }
+            return { assigned: [], indexes: null };
+        }
+        const activeMembers = guildMembers.filter(m => m.available > 0).length;
+        logPanel(
+`✅ ${modeLabel}: ${activeMembers} ${plural(activeMembers, ['игрок', 'игрока', 'игроков'])}, всего ${totalTries} ${plural(totalTries, ['попытка', 'попытки', 'попыток'])}`,
+            'success'
+        );
         for (const m of guildMembers) {
-            if (m.alreadyUsed === 0 && m.total === 0) continue;
             const nm = memberNames[m.id] || m.id;
             const totalAll = m.total + m.alreadyUsed;
             if (m.alreadyUsed > m.total) {
                 logPanel(
 `👤 ${nm}: ⚠️ ПЕРЕГРУЗ — назначено ${m.alreadyUsed} при остатке попыток ${m.total}. ` +
 `Снимите лишние метки (кнопка ❌ Снять ВГ).`,
-    'error'
-);
-} else {
-    logPanel(
-`👤 ${nm}: свободно 0/${totalAll} ` +
-`(назначено: ${m.alreadyUsed}, атаковано сегодня: ${m.alreadyAttacked})`,
-    'warn'
-);
-}
-}
-    return { assigned: [], indexes: null };
-}
-    const activeMembers = guildMembers.filter(m => m.available > 0).length;
-    logPanel(
-`✅ ${modeLabel}: ${activeMembers} ${plural(activeMembers, ['игрок', 'игрока', 'игроков'])}, всего ${totalTries} ${plural(totalTries, ['попытка', 'попытки', 'попыток'])}`,
-    'success'
-);
-    for (const m of guildMembers) {
-        const nm = memberNames[m.id] || m.id;
-        const totalAll = m.total + m.alreadyUsed;
-        if (m.alreadyUsed > m.total) {
-            logPanel(
-`👤 ${nm}: ⚠️ ПЕРЕГРУЗ — назначено ${m.alreadyUsed} при остатке попыток ${m.total}. ` +
-`Снимите лишние метки (кнопка ❌ Снять ВГ).`,
-    'error'
-);
-} else if (m.available > 0) {
-    logPanel(
+                    'error'
+                );
+            } else if (m.available > 0) {
+                logPanel(
 `👤 ${nm}: свободно ${m.available}/${totalAll} ` +
 `(назначено: ${m.alreadyUsed}, атаковано сегодня: ${m.alreadyAttacked})`,
-    'info'
-);
-} else if (m.total > 0 || m.alreadyUsed > 0) {
-    logPanel(
+                    'info'
+                );
+            } else if (m.total > 0 || m.alreadyUsed > 0) {
+                logPanel(
 `👤 ${nm}: свободно 0/${totalAll} ` +
 `(назначено: ${m.alreadyUsed}, атаковано сегодня: ${m.alreadyAttacked})`,
-    'warn'
-);
-}
-}
-    const freeSlots = new Map();
-    const skippedSlots = [];
-    for (const [slotId, slotData] of Object.entries(enemySlots)) {
-        const defenderId = slotData.user?.id ? String(slotData.user.id) : null;
-        if (!defenderId) continue;
-        const defenderName = slotData.user?.name || 'N/A';
-        const isMarkFree = !slotData.targetMarkingUserId || String(slotData.targetMarkingUserId) === '0';
-        const isAttackerFree = !slotData.attackerId || String(slotData.attackerId) === '0';
-        const isReady = slotData.status === 'ready';
-        const attackKey = `${defenderId}_${slotId}`;
-        const isNotAttackedToday = !alreadyAttackedToday.has(attackKey) && !alreadyAttackedToday.has(defenderId);
-        if (!(isMarkFree && isAttackerFree && isReady && isNotAttackedToday)) {
-            const reasons = [];
-            if (!isMarkFree) reasons.push(`targetMark=${slotData.targetMarkingUserId}`);
-            if (!isAttackerFree) reasons.push(`attacker=${slotData.attackerId}`);
-            if (!isReady) reasons.push(`status=${slotData.status}`);
-            if (!isNotAttackedToday) reasons.push(`атакован сегодня`);
-            skippedSlots.push({ slotId, defenderId, defenderName, reasons });
-            continue;
-        }
-        const teamUnits = extractSlotTeam(slotData);
-        if (!teamUnits || teamUnits.length === 0) {
-            skippedSlots.push({ slotId, defenderId, defenderName, reasons: ['нет team'] });
-            continue;
-        }
-        const slotSig = extractPackSignature(teamUnits);
-        const teamType = getTeamType(teamUnits);
-        if (!slotSig || !teamType) {
-            skippedSlots.push({ slotId, defenderId, defenderName, reasons: ['не извлечён состав'] });
-            continue;
-        }
-        const slotType = getSlotType(teamUnits);
-        freeSlots.set(parseInt(slotId), {
-            slotId: parseInt(slotId),
-            defenderId,
-            defenderName: slotData.user?.name || 'N/A',
-            slotLocation: getSlotLocation(slotId, league),
-            teamType,
-            teamString: slotSig.heroes,
-            heroes: slotSig.heroes,
-            petId: slotSig.petId,
-            favorStr: slotSig.favorStr,
-            fullSig: slotSig.fullSig,
-            teamNames: getTeamNamesString(teamUnits),
-            assignedAttackerId: null,
-            slotType,
-        });
-    }
-    logPanel(`🎯 ${modeLabel}: свободных слотов ${freeSlots.size} (пропущено ${skippedSlots.length})`, 'info');
-    if (skippedSlots.length > 0) {
-        logPanel('⏭️ Пропущенные слоты:', 'warn');
-        for (const s of skippedSlots) {
-            logPanel(`  • ${getSlotLocation(s.slotId, league)} ${s.defenderName}: ${s.reasons.join(', ')}`, 'warn');
-        }
-    }
-    if (freeSlots.size === 0) {
-        logPanel(`⚠️ ${modeLabel}: свободных слотов нет.`, 'warn');
-        return { assigned: [], indexes: null };
-    }
-    const heroSlots = [...freeSlots.values()].filter(s => s.slotType === 'hero').length;
-    const titanSlots = [...freeSlots.values()].filter(s => s.slotType === 'titan').length;
-    logPanel(
-`🎯 ${modeLabel}: свободных слотов ${freeSlots.size} ` +
-`(герой: ${heroSlots}, титан: ${titanSlots})`,
-    'info'
-);
-    const indexes = await buildPackIndex(mergedHistory);
-    await flushReplayCache();
-    const historyKeys = Object.keys(mergedHistory).sort(compareHistoryKeys);
-    for (const m of guildMembers) {
-        if (m.available <= 0) continue;
-        const defendersWithWins = new Set();
-        for (const key of historyKeys) {
-            if (key.startsWith('sm_')) continue;
-            const battles = mergedHistory[key] || [];
-            for (const b of battles) {
-                if (b.attackerId === m.id && isFullWin(b) && !isEmptyBattle(b)) {
-                    defendersWithWins.add(b.defenderId);
-                }
+                    'warn'
+                );
             }
         }
-        const nm = memberNames[m.id] || m.id;
-        if (defendersWithWins.size > 0) {
-            const namesList = [...defendersWithWins].map(id => memberNames[id] || id).join(', ');
-            logPanel(`📚 ${nm} (${m.available} попыт.): победы в базе против: ${namesList}`, 'info');
-        } else {
-            logPanel(`📚 ${nm} (${m.available} попыт.): побед в базе НЕТ`, 'warn');
+        const freeSlots = new Map();
+        const skippedSlots = [];
+        for (const [slotId, slotData] of Object.entries(enemySlots)) {
+            const defenderId = slotData.user?.id ? String(slotData.user.id) : null;
+            if (!defenderId) continue;
+            const defenderName = slotData.user?.name || 'N/A';
+            const isMarkFree = !slotData.targetMarkingUserId || String(slotData.targetMarkingUserId) === '0';
+            const isAttackerFree = !slotData.attackerId || String(slotData.attackerId) === '0';
+            const isReady = slotData.status === 'ready';
+            const attackKey = `${defenderId}_${slotId}`;
+            const isNotAttackedToday = !alreadyAttackedToday.has(attackKey) && !alreadyAttackedToday.has(defenderId);
+            if (!(isMarkFree && isAttackerFree && isReady && isNotAttackedToday)) {
+                const reasons = [];
+                if (!isMarkFree) reasons.push(`targetMark=${slotData.targetMarkingUserId}`);
+                if (!isAttackerFree) reasons.push(`attacker=${slotData.attackerId}`);
+                if (!isReady) reasons.push(`status=${slotData.status}`);
+                if (!isNotAttackedToday) reasons.push(`атакован сегодня`);
+                skippedSlots.push({ slotId, defenderId, defenderName, reasons });
+                continue;
+            }
+            const teamUnits = extractSlotTeam(slotData);
+            if (!teamUnits || teamUnits.length === 0) {
+                skippedSlots.push({ slotId, defenderId, defenderName, reasons: ['нет team'] });
+                continue;
+            }
+            const slotSig = extractPackSignature(teamUnits);
+            const teamType = getTeamType(teamUnits);
+            if (!slotSig || !teamType) {
+                skippedSlots.push({ slotId, defenderId, defenderName, reasons: ['не извлечён состав'] });
+                continue;
+            }
+            const slotType = getSlotType(teamUnits);
+            freeSlots.set(parseInt(slotId), {
+                slotId: parseInt(slotId),
+                defenderId,
+                defenderName: slotData.user?.name || 'N/A',
+                slotLocation: getSlotLocation(slotId, league),
+                teamType,
+                teamString: slotSig.heroes,
+                heroes: slotSig.heroes,
+                petId: slotSig.petId,
+                favorStr: slotSig.favorStr,
+                fullSig: slotSig.fullSig,
+                teamNames: getTeamNamesString(teamUnits),
+                assignedAttackerId: null,
+                slotType,
+            });
         }
-    }
-    const assigned = [];
-    const assignedCount = new Map();
-    const slotAssignments = [];
-    const enrichedKeys = new Set();
-    const levelOrder = ['exact', 'sameDefenderMinor', 'otherDefenderExact', 'otherDefenderMinor'];
-    const levelLabel = {
-        exact: '✅',
-        sameDefenderMinor: '⚠️ ~пит',
-        otherDefenderExact: '🔄 ≠ID',
-        otherDefenderMinor: '🔄⚠️ ≠ID~пит',
-    };
-    const levelColor = {
-        exact: 'success',
-        sameDefenderMinor: 'warn',
-        otherDefenderExact: 'info',
-        otherDefenderMinor: 'warn',
-    };
-    const attackLimitSet = new Set();
-    const attackLimitLogged = new Set();
-    for (let li = 0; li < levelOrder.length; li++) {
-        const level = levelOrder[li];
-        setPanelTitle(`🎯 ${modeLabel} · Фаза ${li + 1}/4: ${levelLabel[level]}`);
-        const levelMatches = [];
-        for (const slot of freeSlots.values()) {
-            const match = findPackMatch(slot, indexes, null);
-            if (match && match.level === level) levelMatches.push({ slot, match });
+        logPanel(`🎯 ${modeLabel}: свободных слотов ${freeSlots.size} (пропущено ${skippedSlots.length})`, 'info');
+        if (skippedSlots.length > 0) {
+            logPanel('⏭️ Пропущенные слоты:', 'warn');
+            for (const s of skippedSlots) {
+                logPanel(`  • ${getSlotLocation(s.slotId, league)} ${s.defenderName}: ${s.reasons.join(', ')}`, 'warn');
+            }
         }
-        if (levelMatches.length === 0) continue;
-        for (const { slot, match } of levelMatches) {
-            if (!freeSlots.has(slot.slotId)) continue;
-            const triedUsers = new Set();
-            let assignedOk = false;
-            let lastError = null;
-            while (!assignedOk) {
-                const eligible = [];
-                for (const c of match.candidates) {
-                    if (triedUsers.has(c.attackerId)) continue;
-                    if (attackLimitSet.has(c.attackerId)) continue;
-                    const member = guildMembers.find(m => m.id === c.attackerId);
-                    if (!member) continue;
-                    if (member.available <= 0) continue;
-                    eligible.push({ ...c, member, availForSlot: member.available });
+        if (freeSlots.size === 0) {
+            logPanel(`⚠️ ${modeLabel}: свободных слотов нет.`, 'warn');
+            return { assigned: [], indexes: null };
+        }
+        const heroSlots = [...freeSlots.values()].filter(s => s.slotType === 'hero').length;
+        const titanSlots = [...freeSlots.values()].filter(s => s.slotType === 'titan').length;
+        logPanel(
+`🎯 ${modeLabel}: свободных слотов ${freeSlots.size} ` +
+`(герой: ${heroSlots}, титан: ${titanSlots})`,
+            'info'
+        );
+        const indexes = await buildPackIndex(mergedHistory);
+        await flushReplayCache();
+        const historyKeys = Object.keys(mergedHistory).sort(compareHistoryKeys);
+        for (const m of guildMembers) {
+            if (m.available <= 0) continue;
+            const defendersWithWins = new Set();
+            for (const key of historyKeys) {
+                if (key.startsWith('sm_')) continue;
+                const battles = mergedHistory[key] || [];
+                for (const b of battles) {
+                    if (b.attackerId === m.id && isFullWin(b) && !isEmptyBattle(b)) {
+                        defendersWithWins.add(b.defenderId);
+                    }
                 }
-                if (eligible.length === 0) break;
-                eligible.sort((a, b) => {
-                    if (b.effectiveWins !== a.effectiveWins) return b.effectiveWins - a.effectiveWins;
-                    return b.availForSlot - a.availForSlot;
-                });
-                const best = eligible[0];
-                triedUsers.add(best.attackerId);
-                const memberName = memberNames[best.member.id] || best.member.id;
-                const res = await setTargetMark(best.member.id, slot.slotId);
-                if (res.ok) {
-                    assignedOk = true;
-                    best.member.available = Math.max(0, best.member.available - 1);
-                    assignedCount.set(best.member.id, (assignedCount.get(best.member.id) || 0) + 1);
-                    slot.assignedAttackerId = best.member.id;
-                    let attackerUnits = best.entry.attackerUnits || [];
-                    let defenderUnits = best.entry.defenderUnits || [];
-                    if ((!attackerUnits.length || !defenderUnits.length) && best.entry.lastReplayId) {
-                        const fresh = await forceGetReplayUnits(best.entry.lastReplayId);
-                        if (fresh) {
-                            if (fresh.attackerUnits.length) attackerUnits = fresh.attackerUnits;
-                            if (fresh.defenderUnits.length) defenderUnits = fresh.defenderUnits;
-                            const cached = replayMemoryCache.get(best.entry.lastReplayId);
-                            if (cached) {
-                                if (fresh.attackerUnits.length && cached.attackers?.[0]) {
-                                    cached.attackers[0].units = fresh.attackerUnits;
-                                }
-                                if (fresh.defenderUnits.length && cached.defenders?.[0]) {
-                                    cached.defenders[0].units = fresh.defenderUnits;
-                                }
-                                dirtyReplayIds.add(best.entry.lastReplayId);
-                                replayStorageDirty = true;
-                            }
-                        }
+            }
+            const nm = memberNames[m.id] || m.id;
+            if (defendersWithWins.size > 0) {
+                const namesList = [...defendersWithWins].map(id => memberNames[id] || id).join(', ');
+                logPanel(`📚 ${nm} (${m.available} попыт.): победы в базе против: ${namesList}`, 'info');
+            } else {
+                logPanel(`📚 ${nm} (${m.available} попыт.): побед в базе НЕТ`, 'warn');
+            }
+        }
+        const assigned = [];
+        const assignedCount = new Map();
+        const slotAssignments = [];
+        const enrichedKeys = new Set();
+        const levelOrder = ['exact', 'sameDefenderMinor', 'otherDefenderExact', 'otherDefenderMinor'];
+        const levelLabel = {
+            exact: '✅',
+            sameDefenderMinor: '⚠️ ~пит',
+            otherDefenderExact: '🔄 ≠ID',
+            otherDefenderMinor: '🔄⚠️ ≠ID~пит',
+        };
+        const levelColor = {
+            exact: 'success',
+            sameDefenderMinor: 'warn',
+            otherDefenderExact: 'info',
+            otherDefenderMinor: 'warn',
+        };
+        const attackLimitSet = new Set();
+        const attackLimitLogged = new Set();
+        for (let li = 0; li < levelOrder.length; li++) {
+            const level = levelOrder[li];
+            setPanelTitle(`🎯 ${modeLabel} · Фаза ${li + 1}/4: ${levelLabel[level]}`);
+            const levelMatches = [];
+            for (const slot of freeSlots.values()) {
+                const match = findPackMatch(slot, indexes, null);
+                if (match && match.level === level) levelMatches.push({ slot, match });
+            }
+            if (levelMatches.length === 0) continue;
+            for (const { slot, match } of levelMatches) {
+                if (!freeSlots.has(slot.slotId)) continue;
+                const triedUsers = new Set();
+                let assignedOk = false;
+                let lastError = null;
+                while (!assignedOk) {
+                    const eligible = [];
+                    for (const c of match.candidates) {
+                        if (triedUsers.has(c.attackerId)) continue;
+                        if (attackLimitSet.has(c.attackerId)) continue;
+                        const member = guildMembers.find(m => m.id === c.attackerId);
+                        if (!member) continue;
+                        if (member.available <= 0) continue;
+                        eligible.push({ ...c, member, availForSlot: member.available });
                     }
-                    if (attackerUnits.length) best.entry.attackerUnits = attackerUnits;
-                    if (defenderUnits.length) best.entry.defenderUnits = defenderUnits;
-                    if ((best.entry.winProbability === null || best.entry.winProbability === undefined) && best.entry.lastReplayId) {
-                        const replayId = best.entry.lastReplayId;
-                        logPanel(`🎲 Дорасчёт шанса победы для ${replayId}...`, 'info');
-                        try {
-                            const replayResp = await Caller.send({ name: 'battleGetReplay', args: { id: replayId } });
-                            if (replayResp?.replay) {
-                                const prob = await calcProbability(replayResp.replay, SIM_COUNT_PROBABILITY, SIM_YIELD_PROBABILITY_MS);
-                                if (typeof prob === 'number') {
-                                    best.entry.winProbability = prob;
-                                    logPanel(`📊 Шанс победы ${replayId}: ${Math.round(prob * 100)}%`, 'info');
-                                    const found = findBattleInHistory(mergedHistory, replayId);
-                                    if (found && typeof found.battle.winProbability !== 'number') {
-                                        found.battle.winProbability = prob;
-                                        enrichedKeys.add(found.key.trim());
+                    if (eligible.length === 0) break;
+                    eligible.sort((a, b) => {
+                        if (b.effectiveWins !== a.effectiveWins) return b.effectiveWins - a.effectiveWins;
+                        return b.availForSlot - a.availForSlot;
+                    });
+                    const best = eligible[0];
+                    triedUsers.add(best.attackerId);
+                    const memberName = memberNames[best.member.id] || best.member.id;
+                    const res = await setTargetMark(best.member.id, slot.slotId);
+                    if (res.ok) {
+                        assignedOk = true;
+                        best.member.available = Math.max(0, best.member.available - 1);
+                        assignedCount.set(best.member.id, (assignedCount.get(best.member.id) || 0) + 1);
+                        slot.assignedAttackerId = best.member.id;
+                        let attackerUnits = best.entry.attackerUnits || [];
+                        let defenderUnits = best.entry.defenderUnits || [];
+                        if ((!attackerUnits.length || !defenderUnits.length) && best.entry.lastReplayId) {
+                            const fresh = await forceGetReplayUnits(best.entry.lastReplayId);
+                            if (fresh) {
+                                if (fresh.attackerUnits.length) attackerUnits = fresh.attackerUnits;
+                                if (fresh.defenderUnits.length) defenderUnits = fresh.defenderUnits;
+                                const cached = replayMemoryCache.get(best.entry.lastReplayId);
+                                if (cached) {
+                                    if (fresh.attackerUnits.length && cached.attackers?.[0]) {
+                                        cached.attackers[0].units = fresh.attackerUnits;
                                     }
-                                } else {
-                                    logPanel(`⚠️ Не удалось рассчитать шанс ${replayId}`, 'warn');
+                                    if (fresh.defenderUnits.length && cached.defenders?.[0]) {
+                                        cached.defenders[0].units = fresh.defenderUnits;
+                                    }
+                                    dirtyReplayIds.add(best.entry.lastReplayId);
+                                    replayStorageDirty = true;
                                 }
                             }
-                        } catch (e) {
-                            console.warn('[HWH CW Cascade] Ошибка дорасчёта вероятности:', e);
                         }
-                    }
-                    const record = {
-                        mode: WAR_MODE_CLAN, season, day: parseInt(day), league,
-                        memberId: best.member.id,
-                        memberName,
-                        slotId: slot.slotId,
-                        slotLocation: slot.slotLocation,
-                        defenderId: slot.defenderId,
-                        defenderName: slot.defenderName,
-                        teamType: slot.teamType,
-                        teamString: slot.teamString,
-                        heroes: slot.heroes,
-                        petId: slot.petId,
-                        favorStr: slot.favorStr,
-                        fullSig: slot.fullSig,
-                        matchLevel: match.level,
-                        replayId: best.entry.lastReplayId,
-                        winProbability: (typeof best.entry.winProbability === 'number') ? best.entry.winProbability : null,
-                        attackerNames: best.entry.attackerNames,
-                        defenderNames: best.entry.defenderNames,
-                        attackerUnits,
-                        defenderUnits,
-                        slotType: slot.slotType,
-                    };
-                    assigned.push(record);
-                    slotAssignments.push(record);
-                    const probText = (typeof best.entry.winProbability === 'number')
-                    ? `, шанс: ${Math.round(best.entry.winProbability * 100)}%`
+                        if (attackerUnits.length) best.entry.attackerUnits = attackerUnits;
+                        if (defenderUnits.length) best.entry.defenderUnits = defenderUnits;
+                        if ((best.entry.winProbability === null || best.entry.winProbability === undefined) && best.entry.lastReplayId) {
+                            const replayId = best.entry.lastReplayId;
+                            logPanel(`🎲 Дорасчёт шанса победы для ${replayId}...`, 'info');
+                            try {
+                                const replayResp = await Caller.send({ name: 'battleGetReplay', args: { id: replayId } });
+                                if (replayResp?.replay) {
+                                    const prob = await calcProbability(replayResp.replay, SIM_COUNT_PROBABILITY, SIM_YIELD_PROBABILITY_MS);
+                                    if (typeof prob === 'number') {
+                                        best.entry.winProbability = prob;
+                                        logPanel(`📊 Шанс победы ${replayId}: ${Math.round(prob * 100)}%`, 'info');
+                                        const found = findBattleInHistory(mergedHistory, replayId);
+                                        if (found && typeof found.battle.winProbability !== 'number') {
+                                            found.battle.winProbability = prob;
+                                            enrichedKeys.add(found.key.trim());
+                                        }
+                                    } else {
+                                        logPanel(`⚠️ Не удалось рассчитать шанс ${replayId}`, 'warn');
+                                    }
+                                }
+                            } catch (e) {
+                                console.warn('[HWH CW Cascade] Ошибка дорасчёта вероятности:', e);
+                            }
+                        }
+                        const record = {
+                            mode: WAR_MODE_CLAN, season, day: parseInt(day), league,
+                            memberId: best.member.id,
+                            memberName,
+                            slotId: slot.slotId,
+                            slotLocation: slot.slotLocation,
+                            defenderId: slot.defenderId,
+                            defenderName: slot.defenderName,
+                            teamType: slot.teamType,
+                            teamString: slot.teamString,
+                            heroes: slot.heroes,
+                            petId: slot.petId,
+                            favorStr: slot.favorStr,
+                            fullSig: slot.fullSig,
+                            matchLevel: match.level,
+                            replayId: best.entry.lastReplayId,
+                            winProbability: (typeof best.entry.winProbability === 'number') ? best.entry.winProbability : null,
+                            attackerNames: best.entry.attackerNames,
+                            defenderNames: best.entry.defenderNames,
+                            attackerUnits,
+                            defenderUnits,
+                            slotType: slot.slotType,
+                        };
+                        assigned.push(record);
+                        slotAssignments.push(record);
+                        const probText = (typeof best.entry.winProbability === 'number')
+                        ? `, шанс: ${Math.round(best.entry.winProbability * 100)}%`
                     : '';
-                    const replayText = best.entry.lastReplayId
-                    ? ` | 🔗 https://www.hero-wars.com/?replay_id=${best.entry.lastReplayId}`
+                        const replayText = best.entry.lastReplayId
+                        ? ` | 🔗 https://www.hero-wars.com/?replay_id=${best.entry.lastReplayId}`
                     : '';
                     logPanel(
 `${levelLabel[match.level]} ${memberName} → ${slot.slotLocation}: ` +
 `${slot.defenderName} (${best.effectiveWins} ${plural(best.effectiveWins, ['победа', 'победы', 'побед'])}${probText}, ` +
 `остаток: ${best.availForSlot - 1})${replayText}`,
-    levelColor[match.level]
-);
-    if (attackerUnits.length) logTeamDetails('     ⚔️ ', attackerUnits);
-    if (defenderUnits.length) logTeamDetails('     🛡️ ', defenderUnits);
-    if (!attackerUnits.length || !defenderUnits.length) {
-        logPanel(
+                        levelColor[match.level]
+                    );
+                    if (attackerUnits.length) logTeamDetails('     ⚔️ ', attackerUnits);
+                    if (defenderUnits.length) logTeamDetails('     🛡️ ', defenderUnits);
+                    if (!attackerUnits.length || !defenderUnits.length) {
+                        logPanel(
 `     ⚠️ состав не загружен (replayId=${best.entry.lastReplayId || '?'}) — посмотрите в игре`,
-    'warn'
-);
-}
-    freeSlots.delete(slot.slotId);
-} else {
-    lastError = res.error;
-    if (res.error === 'attackLimit') {
-        attackLimitSet.add(best.attackerId);
-        if (!attackLimitLogged.has(best.attackerId)) {
-            attackLimitLogged.add(best.attackerId);
-            logPanel(
+                            'warn'
+                        );
+                    }
+                    freeSlots.delete(slot.slotId);
+                } else {
+                    lastError = res.error;
+                    if (res.error === 'attackLimit') {
+                        attackLimitSet.add(best.attackerId);
+                        if (!attackLimitLogged.has(best.attackerId)) {
+                            attackLimitLogged.add(best.attackerId);
+                            logPanel(
 `⚠️ ${modeLabel}: у ${memberName} (${best.attackerId}) attackLimit — ` +
 `clanTries=${JSON.stringify(best.member._raw)}. Исключаю из прогона.`,
-    'warn'
-);
-}
-    continue;
-} else {
-    logPanel(
+                                'warn'
+                            );
+                        }
+                        continue;
+                    } else {
+                        logPanel(
 `❌ ${modeLabel}: ошибка назначения #${slot.slotId} ` +
 `(${memberName}, user=${best.attackerId}): ${JSON.stringify(res.error)}`,
-    'error'
-);
-    break;
-}
-}
-}
-    if (!assignedOk && !lastError) {
-        const stats = {
-            total: match.candidates.length,
-            notInClan: 0, noTries: 0, attackLimit: 0, tried: 0,
-        };
-        for (const c of match.candidates) {
-            if (triedUsers.has(c.attackerId)) { stats.tried++; continue; }
-            if (attackLimitSet.has(c.attackerId)) { stats.attackLimit++; continue; }
-            const m = guildMembers.find(mm => mm.id === c.attackerId);
-            if (!m) { stats.notInClan++; continue; }
-            if (m.available <= 0) { stats.noTries++; continue; }
-        }
-        logPanel(
+                            'error'
+                        );
+                        break;
+                    }
+                }
+            }
+            if (!assignedOk && !lastError) {
+                const stats = {
+                    total: match.candidates.length,
+                    notInClan: 0, noTries: 0, attackLimit: 0, tried: 0,
+                };
+                for (const c of match.candidates) {
+                    if (triedUsers.has(c.attackerId)) { stats.tried++; continue; }
+                    if (attackLimitSet.has(c.attackerId)) { stats.attackLimit++; continue; }
+                    const m = guildMembers.find(mm => mm.id === c.attackerId);
+                    if (!m) { stats.notInClan++; continue; }
+                    if (m.available <= 0) { stats.noTries++; continue; }
+                }
+                logPanel(
 `⏭️ ${modeLabel}: слот #${slot.slotId} пропущен — ` +
 `кандидатов: ${stats.total}, ` +
 `не в клане: ${stats.notInClan}, ` +
 `нет попыток: ${stats.noTries}` +
-    (stats.attackLimit ? `, attackLimit: ${stats.attackLimit}` : '') +
-    (stats.tried ? `, уже пробовали: ${stats.tried}` : ''),
-    'info'
-);
-}
-    await sleep(120);
-}
-}
-    const allEnrichedKeys = new Set([
-        ...(indexes?.enrichedKeys || []),
-        ...enrichedKeys,
-    ]);
-    if (allEnrichedKeys.size > 0) {
-        await saveHistory(mergedHistory, allEnrichedKeys);
-        logPanel(`💾 История обновлена (составы + шансы, ${allEnrichedKeys.size} дн.)`, 'info');
+            (stats.attackLimit ? `, attackLimit: ${stats.attackLimit}` : '') +
+            (stats.tried ? `, уже пробовали: ${stats.tried}` : ''),
+            'info'
+        );
     }
-    for (const rec of slotAssignments) {
-        try { await assignmentsApi.put(rec); }
-        catch (e) { logPanel(`⚠️ IndexedDB: ${e.message}`, 'warn'); }
-    }
-    if (freeSlots.size > 0 && altBtn) {
-        altBtn.disabled = false;
-        altBtn.title = `Альтернативы для оставшихся слотов ${modeLabel}`;
-        altBtn.onclick = async (e) => {
-            e.stopPropagation(); cancelAutoClose();
-            await findAndAssignAlternatives(
-                [...freeSlots.values()], assigned, guildMembers, assignedCount,
-                alreadyAttackedToday, memberNames, mergedHistory,
-                { season, day, league }
-            );
-        };
-        logPanel(`💡 ${modeLabel}: осталось ${freeSlots.size} ${plural(freeSlots.size, ['слот', 'слота', 'слотов'])} — нажмите ⚔️`, 'highlight');
-    }
-    const byLevel = {};
-    for (const a of assigned) byLevel[a.matchLevel] = (byLevel[a.matchLevel] || 0) + 1;
-    logPanel(
-`${logPrefix} ${modeLabel} итог: ${assigned.length} ${plural(assigned.length, ['назначение', 'назначения', 'назначений'])}. ` +
-    levelOrder.filter(l => byLevel[l]).map(l => `${levelLabel[l]}×${byLevel[l]}`).join(', '),
-    'highlight'
-);
-    const assignedByMember = new Map();
-    for (const a of assigned) assignedByMember.set(a.memberId, (assignedByMember.get(a.memberId) || 0) + 1);
-    const skippedMembers = [];
-    for (const m of guildMembers) {
-        const got = assignedByMember.get(m.id) || 0;
-        if (got === 0 && m.available === 0) continue;
-        const originalAvailable = m.available + got;
-        if (got < originalAvailable) {
-            skippedMembers.push(`${memberNames[m.id] || m.id}: назначено ${got} из ${originalAvailable}`);
+            await sleep(120);
         }
     }
-    if (skippedMembers.length > 0) {
-        logPanel('⚠️ Пропущено (не все попытки использованы):', 'warn');
-        for (const s of skippedMembers) logPanel(`  • ${s}`, 'warn');
+        const allEnrichedKeys = new Set([
+            ...(indexes?.enrichedKeys || []),
+            ...enrichedKeys,
+        ]);
+        if (allEnrichedKeys.size > 0) {
+            await saveHistory(mergedHistory, allEnrichedKeys);
+            logPanel(`💾 История обновлена (составы + шансы, ${allEnrichedKeys.size} дн.)`, 'info');
+        }
+        for (const rec of slotAssignments) {
+            try { await assignmentsApi.put(rec); }
+            catch (e) { logPanel(`⚠️ IndexedDB: ${e.message}`, 'warn'); }
+        }
+        if (freeSlots.size > 0 && altBtn) {
+            altBtn.disabled = false;
+            altBtn.title = `Альтернативы для оставшихся слотов ${modeLabel}`;
+            altBtn.onclick = async (e) => {
+                e.stopPropagation(); cancelAutoClose();
+                await findAndAssignAlternatives(
+                    [...freeSlots.values()], assigned, guildMembers, assignedCount,
+                    alreadyAttackedToday, memberNames, mergedHistory,
+                    { season, day, league }
+                );
+            };
+            logPanel(`💡 ${modeLabel}: осталось ${freeSlots.size} ${plural(freeSlots.size, ['слот', 'слота', 'слотов'])} — нажмите ⚔️`, 'highlight');
+        }
+        const byLevel = {};
+        for (const a of assigned) byLevel[a.matchLevel] = (byLevel[a.matchLevel] || 0) + 1;
+        logPanel(
+`${logPrefix} ${modeLabel} итог: ${assigned.length} ${plural(assigned.length, ['назначение', 'назначения', 'назначений'])}. ` +
+            levelOrder.filter(l => byLevel[l]).map(l => `${levelLabel[l]}×${byLevel[l]}`).join(', '),
+            'highlight'
+        );
+        const assignedByMember = new Map();
+        for (const a of assigned) assignedByMember.set(a.memberId, (assignedByMember.get(a.memberId) || 0) + 1);
+        const skippedMembers = [];
+        for (const m of guildMembers) {
+            const got = assignedByMember.get(m.id) || 0;
+            if (got === 0 && m.available === 0) continue;
+            const originalAvailable = m.available + got;
+            if (got < originalAvailable) {
+                skippedMembers.push(`${memberNames[m.id] || m.id}: назначено ${got} из ${originalAvailable}`);
+            }
+        }
+        if (skippedMembers.length > 0) {
+            logPanel('⚠️ Пропущено (не все попытки использованы):', 'warn');
+            for (const s of skippedMembers) logPanel(`  • ${s}`, 'warn');
+        }
+        return { assigned, indexes };
     }
-    return { assigned, indexes };
-}
     /* ================================================================
 /  АЛЬТЕРНАТИВЫ
 / ================================================================ */
@@ -3032,51 +3070,51 @@ controls.appendChild(minBtn);
                     : '';
                     logPanel(
 `✅ Альт: ${alt.attackerName} → ${d.slotInfo.slotLocation}: ${d.slotInfo.defenderName} [${d.level}]${probText}${replayText}`,
-    'success'
-);
-    if (attackerUnits.length) logTeamDetails('     ⚔️ ', attackerUnits);
-    if (defenderUnits.length) logTeamDetails('     🛡️ ', defenderUnits);
-    if (!attackerUnits.length || !defenderUnits.length) {
-        logPanel(`     ⚠️ состав не загружен (replayId=${alt.replayId || '?'})`, 'warn');
+                        'success'
+                    );
+                    if (attackerUnits.length) logTeamDetails('     ⚔️ ', attackerUnits);
+                    if (defenderUnits.length) logTeamDetails('     🛡️ ', defenderUnits);
+                    if (!attackerUnits.length || !defenderUnits.length) {
+                        logPanel(`     ⚠️ состав не загружен (replayId=${alt.replayId || '?'})`, 'warn');
+                    }
+                    try {
+                        await assignmentsApi.put({
+                            mode: WAR_MODE_CLAN, season, day: parseInt(day), league,
+                            timestamp: Date.now(),
+                            slotId,
+                            slotLocation: d.slotInfo.slotLocation,
+                            defenderId: d.slotInfo.defenderId,
+                            defenderName: d.slotInfo.defenderName,
+                            memberId: alt.attackerId,
+                            memberName: alt.attackerName,
+                            teamType: d.slotInfo.teamType,
+                            teamString: d.slotInfo.teamString,
+                            heroes: d.slotInfo.heroes,
+                            petId: d.slotInfo.petId,
+                            favorStr: d.slotInfo.favorStr,
+                            fullSig: d.slotInfo.fullSig,
+                            matchLevel: d.level,
+                            replayId: alt.replayId,
+                            winProbability: (typeof winProbability === 'number') ? winProbability : null,
+                            attackerUnits,
+                            defenderUnits,
+                            slotType: d.slotInfo.slotType,
+                        });
+                    } catch (e) {}
+                    break;
+                }
+            }
+            await sleep(150);
+        }
+        if (altEnrichedKeys.size > 0 && mergedHistory) {
+            await saveHistory(mergedHistory, altEnrichedKeys);
+            logPanel(`💾 Сохранены вероятности альтернатив: ${altEnrichedKeys.size} дн.`, 'info');
+        }
+        setProgress(100);
+        logPanel(`🔄 Альтернативно назначено: ${count} ${plural(count, ['цель', 'цели', 'целей'])}`, 'highlight');
+        if (altBtn) altBtn.disabled = true;
+        scheduleAutoClose();
     }
-    try {
-        await assignmentsApi.put({
-            mode: WAR_MODE_CLAN, season, day: parseInt(day), league,
-            timestamp: Date.now(),
-            slotId,
-            slotLocation: d.slotInfo.slotLocation,
-            defenderId: d.slotInfo.defenderId,
-            defenderName: d.slotInfo.defenderName,
-            memberId: alt.attackerId,
-            memberName: alt.attackerName,
-            teamType: d.slotInfo.teamType,
-            teamString: d.slotInfo.teamString,
-            heroes: d.slotInfo.heroes,
-            petId: d.slotInfo.petId,
-            favorStr: d.slotInfo.favorStr,
-            fullSig: d.slotInfo.fullSig,
-            matchLevel: d.level,
-            replayId: alt.replayId,
-            winProbability: (typeof winProbability === 'number') ? winProbability : null,
-            attackerUnits,
-            defenderUnits,
-            slotType: d.slotInfo.slotType,
-        });
-    } catch (e) {}
-    break;
-}
-}
-    await sleep(150);
-}
-    if (altEnrichedKeys.size > 0 && mergedHistory) {
-        await saveHistory(mergedHistory, altEnrichedKeys);
-        logPanel(`💾 Сохранены вероятности альтернатив: ${altEnrichedKeys.size} дн.`, 'info');
-    }
-    setProgress(100);
-    logPanel(`🔄 Альтернативно назначено: ${count} ${plural(count, ['цель', 'цели', 'целей'])}`, 'highlight');
-    if (altBtn) altBtn.disabled = true;
-    scheduleAutoClose();
-}
     async function findAndAssignAlternatives(freeSlotsArr, assigned, guildMembers, assignedCount,
                                               alreadyAttackedToday, memberNames, mergedHistory, modeInfo) {
         if (replayLoadRunning) {
@@ -3334,32 +3372,32 @@ controls.appendChild(minBtn);
                     }
                     let line = `📍 ${r.slotLocation}${typeLabel} → ${r.defenderName} ${b[r.matchLevel] || ''}${extraInfo}
 ⚔️ Атакует: ${r.memberName}`;
-    if (r.attackerUnits && r.attackerUnits.length) {
-        const units = r.attackerUnits.map(u => {
-            let p = u.name;
-            if (!noLevels) {
-                if (u.level) p += ` L${u.level}`;
-                if (u.star) p += ` ★${u.star}`;
-            }
-            if (u.petId) p += ` (${getHeroName(u.petId)})`;
-            return p;
-        }).join(', ');
-        line += `
+                    if (r.attackerUnits && r.attackerUnits.length) {
+                        const units = r.attackerUnits.map(u => {
+                            let p = u.name;
+                            if (!noLevels) {
+                                if (u.level) p += ` L${u.level}`;
+                                if (u.star) p += ` ★${u.star}`;
+                            }
+                            if (u.petId) p += ` (${getHeroName(u.petId)})`;
+                            return p;
+                        }).join(', ');
+                        line += `
 ⚔️ ${units}`;
-} else {
-    line += `
+                    } else {
+                        line += `
 ⚔️ состав не сохранён (replayId: ${r.replayId || '?'})`;
-}
-    return line;
-});
-    const fullText = `🎯 Все назначения (${WAR_MODE_LABEL}) за ${where}:
+                    }
+                    return line;
+                });
+                const fullText = `🎯 Все назначения (${WAR_MODE_LABEL}) за ${where}:
 ` + textLines.join('                   ');
-                   if (typeof globalThis.HWHFuncs?.copyText === 'function') globalThis.HWHFuncs.copyText(fullText);
-    else navigator.clipboard.writeText(fullText);
-    await popup.confirm('✅ Все назначения скопированы в буфер обмена!', [{ msg: 'Ок', result: 0, color: 'green' }]);
-}
-} catch (e) { logPanel('❌ ' + e.message, 'error'); }
-}
+                if (typeof globalThis.HWHFuncs?.copyText === 'function') globalThis.HWHFuncs.copyText(fullText);
+                else navigator.clipboard.writeText(fullText);
+                await popup.confirm('✅ Все назначения скопированы в буфер обмена!', [{ msg: 'Ок', result: 0, color: 'green' }]);
+            }
+        } catch (e) { logPanel('❌ ' + e.message, 'error'); }
+    }
     /* ================================================================
 /  POPUP ПРИ ВХОДЕ
 / ================================================================ */
@@ -3572,7 +3610,7 @@ controls.appendChild(minBtn);
             lines.push('');
         }
         return lines.join('                          ');
-                          }
+    }
     function copyAssignmentsToClipboard(records, season, day) {
         const text = formatAssignmentsAsText(records, season, day);
         if (!text) return false;
@@ -3625,63 +3663,63 @@ controls.appendChild(minBtn);
     async function clearAllAssignments() {
         const answer = await popup.confirm(
 `<div style="color:#ff8a80;font-weight:bold;font-size:14px;">⚠️ Снять назначения (${WAR_MODE_LABEL})?</div>` +
-    '<br>Будут сняты метки только с тех слотов, где <b>ещё не было боя</b>.<br>' +
-    '<br>История, кэш реплеев и база назначений <b>НЕ удаляются</b>.<br>' +
-    '<br><b>Это действие нельзя отменить.</b>',
-    [
-        { msg: 'Да, снять', result: true, color: 'red' },
-        { msg: 'Отмена', result: false, isCancel: true, color: 'green' },
-    ]
-);
-    if (!answer) return;
-    createPanel();
-    panelLog.innerHTML = '';
-    cancelAutoClose();
-    setPanelTitle(`❌ Снятие назначений (${WAR_MODE_LABEL})...`);
-    setProgress(0);
-    let count = 0;
-    let skipped = 0;
-    try {
-        logPanel('🏰 ВГ: получение данных...', 'info');
-        const cw = await Caller.send('clanWarGetInfo');
-        if (cw?.enemySlots) {
-            const hist = await Caller.send({
-                name: 'clanWarGetDayHistory',
-                args: { season: parseInt(cw.season), day: parseInt(cw.day) }
-            });
-            const attacked = new Set();
-            for (const b of (hist?.attack || [])) {
-                if (b.slotId != null) attacked.add(parseInt(b.slotId));
-            }
-            let i = 0;
-            const slots = Object.entries(cw.enemySlots);
-            for (const [slotId, slotData] of slots) {
-                const markerId = String(slotData.targetMarkingUserId || '0');
-                if (markerId !== '0' && markerId !== 'null') {
-                    const sid = parseInt(slotId);
-                    if (attacked.has(sid)) {
-                        skipped++;
-                    } else {
-                        const res = await setTargetMark('0', sid);
-                        if (res.ok) count++;
-                        else logPanel(`❌ ВГ #${slotId}: ${JSON.stringify(res.error)}`, 'error');
-                    }
+            '<br>Будут сняты метки только с тех слотов, где <b>ещё не было боя</b>.<br>' +
+            '<br>История, кэш реплеев и база назначений <b>НЕ удаляются</b>.<br>' +
+            '<br><b>Это действие нельзя отменить.</b>',
+            [
+                { msg: 'Да, снять', result: true, color: 'red' },
+                { msg: 'Отмена', result: false, isCancel: true, color: 'green' },
+            ]
+        );
+        if (!answer) return;
+        createPanel();
+        panelLog.innerHTML = '';
+        cancelAutoClose();
+        setPanelTitle(`❌ Снятие назначений (${WAR_MODE_LABEL})...`);
+        setProgress(0);
+        let count = 0;
+        let skipped = 0;
+        try {
+            logPanel('🏰 ВГ: получение данных...', 'info');
+            const cw = await Caller.send('clanWarGetInfo');
+            if (cw?.enemySlots) {
+                const hist = await Caller.send({
+                    name: 'clanWarGetDayHistory',
+                    args: { season: parseInt(cw.season), day: parseInt(cw.day) }
+                });
+                const attacked = new Set();
+                for (const b of (hist?.attack || [])) {
+                    if (b.slotId != null) attacked.add(parseInt(b.slotId));
                 }
-                setProgress((++i / slots.length) * 100);
-                await sleep(120);
+                let i = 0;
+                const slots = Object.entries(cw.enemySlots);
+                for (const [slotId, slotData] of slots) {
+                    const markerId = String(slotData.targetMarkingUserId || '0');
+                    if (markerId !== '0' && markerId !== 'null') {
+                        const sid = parseInt(slotId);
+                        if (attacked.has(sid)) {
+                            skipped++;
+                        } else {
+                            const res = await setTargetMark('0', sid);
+                            if (res.ok) count++;
+                            else logPanel(`❌ ВГ #${slotId}: ${JSON.stringify(res.error)}`, 'error');
+                        }
+                    }
+                    setProgress((++i / slots.length) * 100);
+                    await sleep(120);
+                }
+            } else {
+                logPanel('🏰 ВГ: война не активна', 'info');
             }
-        } else {
-            logPanel('🏰 ВГ: война не активна', 'info');
+        } catch (e) {
+            logPanel('❌ Ошибка при снятии ВГ: ' + e.message, 'error');
         }
-    } catch (e) {
-        logPanel('❌ Ошибка при снятии ВГ: ' + e.message, 'error');
+        setProgress(100);
+        logPanel(`✅ Готово! Снято: ${count}. Пропущено (бой уже был): ${skipped}.`, 'success');
+        logPanel('ℹ️ История, кэш реплеев и база назначений не тронуты — данные сохранены.', 'info');
+        setPanelTitle(`✅ Снято: ${count}`);
+        scheduleAutoClose();
     }
-    setProgress(100);
-    logPanel(`✅ Готово! Снято: ${count}. Пропущено (бой уже был): ${skipped}.`, 'success');
-    logPanel('ℹ️ История, кэш реплеев и база назначений не тронуты — данные сохранены.', 'info');
-    setPanelTitle(`✅ Снято: ${count}`);
-    scheduleAutoClose();
-}
     async function showSettings() {
         const showOnStart = getShowOnStart();
         const noUnitLevels = getNoUnitLevels();
@@ -3709,35 +3747,35 @@ controls.appendChild(minBtn);
 </div>
 </div>
 `;
-    const popupPromise = popup.confirm(html, [{ msg: 'Закрыть', result: 0, color: 'green' }]);
-    const bindSettings = (attempts = 0) => {
-        const cbShow = document.getElementById('hwh-cw-show-on-start');
-        const cbNoLevels = document.getElementById('hwh-cw-no-unit-levels');
-        if (cbShow) {
-            cbShow.addEventListener('change', (e) => {
-                localStorage.setItem(SHOW_ON_START_KEY, e.target.checked ? 'true' : 'false');
-                const status = document.getElementById('hwh-cw-settings-status');
-                if (status) {
-                    status.textContent = `Текущее состояние: ${e.target.checked ? '✅ показывается' : '❌ скрыто'}`;
-                    status.style.color = e.target.checked ? '#7fff7f' : '#ff8a80';
-                }
-                console.log(`%c[HWH CW Cascade] ⚙️ Всплывающее окно при входе: ${e.target.checked ? 'включено' : 'отключено'}`,
-                            e.target.checked ? 'color:#7fff7f;' : 'color:#ff8a80;');
-            });
-        }
-        if (cbNoLevels) {
-            cbNoLevels.addEventListener('change', (e) => {
-                localStorage.setItem(NO_UNIT_LEVELS_KEY, e.target.checked ? 'true' : 'false');
-                console.log(`%c[HWH CW Cascade] ⚙️ Копирование без уровня/звёзд: ${e.target.checked ? 'включено' : 'отключено'}`,
-                            e.target.checked ? 'color:#7fff7f;' : 'color:#ff8a80;');
-            });
-        }
-        if (cbShow && cbNoLevels) return;
-        if (attempts < 30) setTimeout(() => bindSettings(attempts + 1), 50);
-    };
-    setTimeout(() => bindSettings(), 50);
-    await popupPromise;
-}
+        const popupPromise = popup.confirm(html, [{ msg: 'Закрыть', result: 0, color: 'green' }]);
+        const bindSettings = (attempts = 0) => {
+            const cbShow = document.getElementById('hwh-cw-show-on-start');
+            const cbNoLevels = document.getElementById('hwh-cw-no-unit-levels');
+            if (cbShow) {
+                cbShow.addEventListener('change', (e) => {
+                    localStorage.setItem(SHOW_ON_START_KEY, e.target.checked ? 'true' : 'false');
+                    const status = document.getElementById('hwh-cw-settings-status');
+                    if (status) {
+                        status.textContent = `Текущее состояние: ${e.target.checked ? '✅ показывается' : '❌ скрыто'}`;
+                        status.style.color = e.target.checked ? '#7fff7f' : '#ff8a80';
+                    }
+                    console.log(`%c[HWH CW Cascade] ⚙️ Всплывающее окно при входе: ${e.target.checked ? 'включено' : 'отключено'}`,
+                                e.target.checked ? 'color:#7fff7f;' : 'color:#ff8a80;');
+                });
+            }
+            if (cbNoLevels) {
+                cbNoLevels.addEventListener('change', (e) => {
+                    localStorage.setItem(NO_UNIT_LEVELS_KEY, e.target.checked ? 'true' : 'false');
+                    console.log(`%c[HWH CW Cascade] ⚙️ Копирование без уровня/звёзд: ${e.target.checked ? 'включено' : 'отключено'}`,
+                                e.target.checked ? 'color:#7fff7f;' : 'color:#ff8a80;');
+                });
+            }
+            if (cbShow && cbNoLevels) return;
+            if (attempts < 30) setTimeout(() => bindSettings(attempts + 1), 50);
+        };
+        setTimeout(() => bindSettings(), 50);
+        await popupPromise;
+    }
     async function showMainActionMenu() {
         const canAssign = await canAssignTargets();
         const buttons = [];
