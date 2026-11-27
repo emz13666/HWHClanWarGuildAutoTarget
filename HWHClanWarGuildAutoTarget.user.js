@@ -2,7 +2,7 @@
 // @name         HWHClanWarGuildAutoTarget
 // @name:ru      Авто-цели ВГ для гильдии (каскадный подбор целей)
 // @namespace    HWHClanWarGuildAutoTarget
-// @version      4.66
+// @version      4.67
 // @description  Automatically assigns Clan War targets to all guild members based on past full victories (+20 points). Shows building names instead of slot numbers. Caches replays in localStorage. Backup both history and replay cache to file. Accounts for pre-assigned targets. Logs team compositions in alternatives.
 // @description:ru Автоматически назначает цели в Войне Гильдий всем членам гильдии по истории полных побед (+20 очков). В логах показывает названия зданий вместо номеров слотов. Кэширует реплеи в localStorage. Бэкап истории и кэша реплеев в файл. Учитывает цели, уже назначенные генералом до запуска. Показывает составы пачек в альтернативных назначениях.
 // @author       emz13666, Nemo with AI
@@ -3303,101 +3303,104 @@ style.textContent = `
     /* ================================================================
 /  ПОКАЗ ВСЕХ НАЗНАЧЕНИЙ
 / ================================================================ */
-    async function showTodayAssignments(season, day) {
-        try {
-            const records = await assignmentsApi.getByDate(season, day);
-            const where = whereLabel(season, day);
-            if (records.length === 0) {
-                await popup.confirm(`За ${where} назначений (${WAR_MODE_LABEL}) нет.`, [{ msg: 'Ок', result: 0, color: 'green' }]);
-                return;
+ async function showTodayAssignments(season, day) {
+    try {
+        const records = await assignmentsApi.getByDate(season, day);
+        const where = whereLabel(season, day);
+        if (records.length === 0) {
+            await popup.confirm(`За ${where} назначений (${WAR_MODE_LABEL}) нет.`, [{ msg: 'Ок', result: 0, color: 'green' }]);
+            return;
+        }
+        records.sort(compareByBuildingName);
+        await hydrateAssignments(records);
+        const fmt = (units) => {
+            if (!units || units.length === 0) return '<i>нет данных</i>';
+            return units.map(u => {
+                const p = [`<b>${u.name || u.id}</b>`];
+                if (u.level) p.push(`L${u.level}`);
+                if (u.star) p.push(`★${u.star}`);
+                if (u.power) p.push(`${Math.round(u.power / 1000)}k`);
+                if (u.petId) p.push(`(${getHeroName(u.petId)})`);
+                return p.join(' ');
+            }).join(', ');
+        };
+        const badge = {
+            exact: '<span style="color:#7fff7f;">✅ exact</span>',
+            sameDefenderMinor: '<span style="color:#ffd24d;">⚠️ ~пит</span>',
+            otherDefenderExact: '<span style="color:#80d4ff;">🔄 ≠ID</span>',
+            otherDefenderMinor: '<span style="color:#ff8a80;">🔄⚠️ ≠ID~пит</span>',
+        };
+        let html = `<div style="max-height:60vh;overflow-y:auto;text-align:left;font-size:13px;">`;
+        html += `<div style="color:#80d4ff;margin-bottom:6px;">Режим: <b>${WAR_MODE_LABEL}</b>, ${where}</div>`;
+        for (const r of records) {
+            const typeLabel = r.slotType === 'titan' ? 'титан' : (r.slotType === 'hero' ? 'герой' : '');
+            let extraInfo = '';
+            if (typeof r.winProbability === 'number') {
+                const probPercent = Math.round(r.winProbability * 100);
+                const probColor = probPercent >= 70 ? '#7fff7f' : (probPercent >= 50 ? '#ffd24d' : '#ff8a80');
+                extraInfo += ` <span style="color:${probColor};font-weight:bold;" title="Расчётный шанс победы (10 симуляций)">🎲 ${probPercent}%</span>`;
             }
-            records.sort(compareByBuildingName);
-            await hydrateAssignments(records);
-            const fmt = (units) => {
-                if (!units || units.length === 0) return '<i>нет данных</i>';
-                return units.map(u => {
-                    const p = [`<b>${u.name || u.id}</b>`];
-                    if (u.level) p.push(`L${u.level}`);
-                    if (u.star) p.push(`★${u.star}`);
-                    if (u.power) p.push(`${Math.round(u.power / 1000)}k`);
-                    if (u.petId) p.push(`(${getHeroName(u.petId)})`);
-                    return p.join(' ');
-                }).join(', ');
-            };
-            const badge = {
-                exact: '<span style="color:#7fff7f;">✅ exact</span>',
-                sameDefenderMinor: '<span style="color:#ffd24d;">⚠️ ~пит</span>',
-                otherDefenderExact: '<span style="color:#80d4ff;">🔄 ≠ID</span>',
-                otherDefenderMinor: '<span style="color:#ff8a80;">🔄⚠️ ≠ID~пит</span>',
-            };
-            let html = `<div style="max-height:60vh;overflow-y:auto;text-align:left;font-size:13px;">`;
-            html += `<div style="color:#80d4ff;margin-bottom:6px;">Режим: <b>${WAR_MODE_LABEL}</b>, ${where}</div>`;
-            for (const r of records) {
-                const typeLabel = r.slotType === 'titan' ? 'титан' : (r.slotType === 'hero' ? 'герой' : '');
-                let extraInfo = '';
-                if (typeof r.winProbability === 'number') {
-                    const probPercent = Math.round(r.winProbability * 100);
-                    const probColor = probPercent >= 70 ? '#7fff7f' : (probPercent >= 50 ? '#ffd24d' : '#ff8a80');
-                    extraInfo += ` <span style="color:${probColor};font-weight:bold;" title="Расчётный шанс победы (10 симуляций)">🎲 ${probPercent}%</span>`;
-                }
-                if (r.replayId) {
-                    extraInfo += ` <a href="https://www.hero-wars.com/?replay_id=${r.replayId}" target="_blank" style="color:#80d4ff;text-decoration:none;margin-left:8px;" title="Открыть реплей">🔗 Реплей</a>`;
-                }
-                html += `<div style="margin-bottom:12px;padding:8px;border:1px solid #8a6d3b;border-radius:6px;">`;
-                html += `<div style="color:#ffd24d;font-weight:bold;">${r.slotLocation} — ${r.defenderName} ${badge[r.matchLevel] || ''}${typeLabel ? ` <span style="color:#888;">[${typeLabel}]</span>` : ''}${extraInfo}</div>`;
-                html += `<div style="color:#7fff7f;">⚔️ Атакует: <b>${r.memberName}</b></div>`;
-                html += `<div style="color:#b8d4e3;">⚔️ ${fmt(r.attackerUnits)}</div>`;
-                html += `<div style="color:#ff8a80;">🛡️ ${fmt(r.defenderUnits)}</div>`;
-                if (!r.attackerUnits || !r.attackerUnits.length) {
-                    html += `<div style="color:#888;font-size:12px;">replayId: ${r.replayId || '?'}</div>`;
-                }
-                html += `</div>`;
+            if (r.replayId) {
+                extraInfo += ` <a href="https://www.hero-wars.com/?replay_id=${r.replayId}" target="_blank" style="color:#80d4ff;text-decoration:none;margin-left:8px;" title="Открыть реплей">🔗 Реплей</a>`;
+            }
+            html += `<div style="margin-bottom:12px;padding:8px;border:1px solid #8a6d3b;border-radius:6px;">`;
+            html += `<div style="color:#ffd24d;font-weight:bold;">${r.slotLocation} — ${r.defenderName} ${badge[r.matchLevel] || ''}${typeLabel ? ` <span style="color:#888;">[${typeLabel}]</span>` : ''}${extraInfo}</div>`;
+            html += `<div style="color:#7fff7f;">⚔️ Атакует: <b>${r.memberName}</b></div>`;
+            html += `<div style="color:#b8d4e3;">⚔️ ${fmt(r.attackerUnits)}</div>`;
+            html += `<div style="color:#ff8a80;">🛡️ ${fmt(r.defenderUnits)}</div>`;
+            if (!r.attackerUnits || !r.attackerUnits.length) {
+                html += `<div style="color:#888;font-size:12px;">replayId: ${r.replayId || '?'}</div>`;
             }
             html += `</div>`;
-            const answer = await popup.confirm(html, [
-                { msg: '📋 Скопировать', result: 'copy', color: 'green' },
-                { msg: 'Ок', result: 'ok', isCancel: true },
-            ]);
-            if (answer === 'copy') {
-                const noLevels = getNoUnitLevels();
-                const textLines = records.map(r => {
-                    const b = { exact: '✅', sameDefenderMinor: '⚠️ ~пит', otherDefenderExact: '🔄 ≠ID', otherDefenderMinor: '🔄⚠️ ≠ID~пит' };
-                    const typeLabel = r.slotType === 'titan' ? ' [титан]' : (r.slotType === 'hero' ? ' [герой]' : '');
-                    let extraInfo = '';
-                    if (typeof r.winProbability === 'number') {
-                        extraInfo += ` | 🎲 Шанс: ${Math.round(r.winProbability * 100)}%`;
-                    }
-                    if (r.replayId) {
-                        extraInfo += ` | 🔗 hero-wars.com/?replay_id=${r.replayId}`;
-                    }
-                    let line = `📍 ${r.slotLocation}${typeLabel} → ${r.defenderName} ${b[r.matchLevel] || ''}${extraInfo}
-⚔️ Атакует: ${r.memberName}`;
-                    if (r.attackerUnits && r.attackerUnits.length) {
-                        const units = r.attackerUnits.map(u => {
-                            let p = u.name;
-                            if (!noLevels) {
-                                if (u.level) p += ` L${u.level}`;
-                                if (u.star) p += ` ★${u.star}`;
-                            }
-                            if (u.petId) p += ` (${getHeroName(u.petId)})`;
-                            return p;
-                        }).join(', ');
-                        line += `
-⚔️ ${units}`;
-                    } else {
-                        line += `
-⚔️ состав не сохранён (replayId: ${r.replayId || '?'})`;
-                    }
-                    return line;
-                });
-                const fullText = `🎯 Все назначения (${WAR_MODE_LABEL}) за ${where}:
-` + textLines.join('                   ');
-                if (typeof globalThis.HWHFuncs?.copyText === 'function') globalThis.HWHFuncs.copyText(fullText);
-                else navigator.clipboard.writeText(fullText);
-                await popup.confirm('✅ Все назначения скопированы в буфер обмена!', [{ msg: 'Ок', result: 0, color: 'green' }]);
-            }
-        } catch (e) { logPanel('❌ ' + e.message, 'error'); }
-    }
+        }
+        html += `</div>`;
+        const answer = await popup.confirm(html, [
+            { msg: '📋 Скопировать', result: 'copy', color: 'green' },
+            { msg: 'Ок', result: 'ok', isCancel: true },
+        ]);
+        if (answer === 'copy') {
+            const noLevels = getNoUnitLevels();
+
+            const textLines = records.map(r => {
+                const b = { exact: '✅', sameDefenderMinor: '⚠️ ~пит', otherDefenderExact: '🔄 ≠ID', otherDefenderMinor: '🔄⚠️ ≠ID~пит' };
+                const typeLabel = r.slotType === 'titan' ? ' [титан]' : (r.slotType === 'hero' ? ' [герой]' : '');
+                let extraInfo = '';
+                if (typeof r.winProbability === 'number') {
+                    extraInfo += ` | 🎲 Шанс: ${Math.round(r.winProbability * 100)}%`;
+                }
+                if (r.replayId) {
+                    extraInfo += ` | 🔗 hero-wars.com/?replay_id=${r.replayId}`;
+                }
+
+                // Жестко задаем \r\n для Windows
+                let line = `📍 ${r.slotLocation}${typeLabel} → ${r.defenderName} ${b[r.matchLevel] || ''}${extraInfo}\r\n⚔️ Атакует: ${r.memberName}`;
+
+                if (r.attackerUnits && r.attackerUnits.length) {
+                    const units = r.attackerUnits.map(u => {
+                        let p = u.name;
+                        if (!noLevels) {
+                            if (u.level) p += ` L${u.level}`;
+                            if (u.star) p += ` ★${u.star}`;
+                        }
+                        if (u.petId) p += ` (${getHeroName(u.petId)})`;
+                        return p;
+                    }).join(', ');
+                    line += `\r\n⚔️ ${units}`;
+                } else {
+                    line += `\r\n⚔️ состав не сохранён (replayId: ${r.replayId || '?'})`;
+                }
+                return line;
+            });
+
+            // Разделяем блоки ДВУМЯ переносами (\r\n\r\n), чтобы была пустая строка
+            const fullText = `🎯 Все назначения (${WAR_MODE_LABEL}) за ${where}:\r\n\r\n` + textLines.join('\r\n\r\n');
+
+            if (typeof globalThis.HWHFuncs?.copyText === 'function') globalThis.HWHFuncs.copyText(fullText);
+            else navigator.clipboard.writeText(fullText);
+            await popup.confirm('✅ Все назначения скопированы в буфер обмена!', [{ msg: 'Ок', result: 0, color: 'green' }]);
+        }
+    } catch (e) { logPanel('❌ ' + e.message, 'error'); }
+}
     /* ================================================================
 /  POPUP ПРИ ВХОДЕ
 / ================================================================ */
@@ -3609,7 +3612,7 @@ style.textContent = `
             }
             lines.push('');
         }
-        return lines.join('                          ');
+        return lines.join('\r\n');
     }
     function copyAssignmentsToClipboard(records, season, day) {
         const text = formatAssignmentsAsText(records, season, day);
