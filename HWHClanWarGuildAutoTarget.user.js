@@ -2,7 +2,7 @@
 // @name         HWHClanWarGuildAutoTarget
 // @name:ru      Авто-цели ВГ для гильдии (каскадный подбор целей)
 // @namespace    HWHClanWarGuildAutoTarget
-// @version      4.67
+// @version      4.68
 // @description  Automatically assigns Clan War targets to all guild members based on past full victories (+20 points). Shows building names instead of slot numbers. Caches replays in localStorage. Backup both history and replay cache to file. Accounts for pre-assigned targets. Logs team compositions in alternatives.
 // @description:ru Автоматически назначает цели в Войне Гильдий всем членам гильдии по истории полных побед (+20 очков). В логах показывает названия зданий вместо номеров слотов. Кэширует реплеи в localStorage. Бэкап истории и кэша реплеев в файл. Учитывает цели, уже назначенные генералом до запуска. Показывает составы пачек в альтернативных назначениях.
 // @author       emz13666, Nemo with AI
@@ -20,7 +20,7 @@
 
 (async function () {
     'use strict';
-    /* ================================================================
+/* ================================================================
 /  КОНСТАНТЫ
 / ================================================================ */
     const IDB_NAME                = 'HWHClanWarGuildAutoTarget';
@@ -50,7 +50,16 @@
     const POPUP_COOLDOWN_MINUTES    = 30;
     const SHOW_ON_START_KEY         = 'HWH_CW_ShowOnStart';
     const NO_UNIT_LEVELS_KEY        = 'HWH_CW_NoUnitLevelsInClipboard';
-    /* ================================================================
+    const DEFENSE_LS_KEY        = 'HWH_CW_Defense_v1';
+
+    // Titans:   Мост (7-9, 34), Источник (10-12, 35), Врата (16-18, 37),
+//           Баст.Огня (19-21, 38), Баст.Льда (22-24, 39)   → 20 слотов в золоте
+// Heroes:   Ак.Магов (1-2, 31), Маяк (3-4, 32), Казармы (5-6, 33),
+//           Литейная (13-15, 36), Цитадель (25-30, 40)     → 20 слотов в золоте
+// В серебре (слоты 1-30): 15 titan + 15 hero = 30
+const TITAN_SLOT_IDS = new Set([7,8,9,10,11,12,16,17,18,19,20,21,22,23,24,34,35,37,38,39]);
+const HERO_SLOT_IDS  = new Set([1,2,3,4,5,6,13,14,15,25,26,27,28,29,30,31,32,33,36,40]);
+/* ================================================================
 /  НАСТРОЙКИ
 / ================================================================ */
     function getShowOnStart() {
@@ -63,12 +72,12 @@
         const v = localStorage.getItem(NO_UNIT_LEVELS_KEY);
         return v === null ? true : v === 'true';
     }
-    /* ============================================================
+/* ============================================================
 * РЕЖИМ ВОЙНЫ (только ВГ)
 * ============================================================ */
     const WAR_MODE_CLAN = 'clanWar';
     const WAR_MODE_LABEL = 'ВГ';
-    /* ================================================================
+/* ================================================================
 /  ОЖИДАНИЕ ЗАГРУЗКИ HWH
 / ================================================================ */
     async function waitForHelper(timeout = 60000) {
@@ -98,7 +107,7 @@
     }
     console.log(`%cStart Extension ${GM_info.script.name}, v${GM_info.script.version} by ${GM_info.script.author}`, 'color: #ffd24d');
     window.__hwhCWCanAssign = undefined;
-    /* ================================================================
+/* ================================================================
 /  ПРОВЕРКА ПРАВ НА НАЗНАЧЕНИЕ ЦЕЛЕЙ
 / ================================================================ */
     async function canAssignTargets() {
@@ -158,7 +167,7 @@
         window.__hwhCWCanAssign = true;
         return true;
     }
-    /* ================================================================
+/* ================================================================
 /  УТИЛИТЫ
 / ================================================================ */
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -252,7 +261,260 @@
 
         return `${dd}.${mm}.${yyyy}, ${dow}`;
     }
-    /* ================================================================
+/* ================================================================
+/  ЗАЩИТА ВГ (clanWarGetDefence / clanWarFillFortification)
+/  Снапшоты в localStorage: {slots, warriors, league, slotCount}
+/ ================================================================ */
+async function handlePlaceDefenseRandom() {
+    createPanel(); cancelAutoClose();
+    setPanelTitle('🎲 Случайная расстановка защиты ВГ...'); setProgress(10);
+
+    const record = loadDefenseSnapshot();
+    if (record?.slots) {
+        logPanel(
+            `🎲 Принудительная случайная расстановка ` +
+            `(снапшот от ${new Date(record.savedAt).toLocaleString('ru-RU')} будет проигнорирован)`,
+            'info'
+        );
+    }
+
+    try {
+        await placeDefenseRandom();
+    } catch (e) {
+        logPanel(`❌ Ошибка расстановки: ${e.message || e}`, 'error');
+        logPanel('ℹ️ Возможно, доступ к ВГ закрыт (за 1 час до старта).', 'info');
+    }
+    setProgress(100);
+    scheduleAutoClose();
+}
+
+function saveDefenseSnapshot(record) {
+    try {
+        localStorage.setItem(DEFENSE_LS_KEY, JSON.stringify(record));
+        return true;
+    } catch (e) {
+        logPanel(`❌ Ошибка сохранения снапшота: ${e.message}`, 'error');
+        return false;
+    }
+}
+
+function loadDefenseSnapshot() {
+    try {
+        const raw = localStorage.getItem(DEFENSE_LS_KEY);
+        return raw ? JSON.parse(raw) : null;
+    } catch (e) { logDebug('loadDefenseSnapshot: ' + e.message); return null; }
+}
+
+
+function _leagueName(league) { return league == 1 ? 'Золотая' : 'Серебряная'; }
+
+async function saveDefenseLayout() {
+    try {
+        const d = await Caller.send('clanWarGetDefence');
+        if (!d) { logPanel('❌ clanWarGetDefence: пустой ответ', 'error'); return null; }
+
+        const slots = {};
+        for (const [sid, uid] of Object.entries(d.slots || {})) {
+            if (uid && String(uid) !== '0') slots[sid] = String(uid);
+        }
+        const record = {
+            savedAt: Date.now(),
+            league: d.league,
+            leagueName: _leagueName(d.league),
+            slotCount: Object.keys(d.slots || {}).length,
+            slots,
+            warriors: Object.keys(d.warriors || {}),
+        };
+        if (saveDefenseSnapshot(record)) {
+            logPanel(
+                `💾 Защита сохранена: ${Object.keys(slots).length}/${record.slotCount} слотов ` +
+                `(${record.leagueName} лига)`, 'success'
+            );
+        }
+        return record;
+    } catch (e) {
+        logPanel(`❌ Ошибка сохранения защиты: ${e.message}`, 'error');
+        return null;
+    }
+}
+
+async function fillFortification(slotsMap) {
+    if (!slotsMap || Object.keys(slotsMap).length === 0) return { ok: 0, fail: 0, result: {} };
+    try {
+        const r = await Caller.send({ name: 'clanWarFillFortification', args: { slots: slotsMap } });
+        const res = r?.result || {};
+        let ok = 0, fail = 0;
+        for (const v of Object.values(res)) (v ? ok++ : fail++);
+        return { ok, fail, result: res };
+    } catch (e) {
+        logPanel(`❌ clanWarFillFortification: ${e.message}`, 'error');
+        return { ok: 0, fail: 0, result: {} };
+    }
+}
+
+async function clearAllDefense() {
+    const d = await Caller.send('clanWarGetDefence');
+    const slots = d?.slots || {};
+    const payload = {};
+    for (const [sid, uid] of Object.entries(slots)) {
+        if (uid && String(uid) !== '0') payload[sid] = null;
+    }
+    if (Object.keys(payload).length === 0) {
+        logPanel('ℹ️ Защита уже пуста', 'info');
+        return { ok: 0, fail: 0 };
+    }
+    logPanel(`🧹 Снимаю ${Object.keys(payload).length} слотов...`, 'info');
+    const { ok, fail } = await fillFortification(payload);
+    logPanel(`🧹 Защита снята: успешно ${ok}, ошибок ${fail}`, fail > 0 ? 'warn' : 'success');
+    return { ok, fail };
+}
+async function placeDefenseFromLayout(record) {
+    const d = await Caller.send('clanWarGetDefence');
+    if (!d) { logPanel('❌ clanWarGetDefence: пустой ответ', 'error'); return { ok: 0, fail: 0 }; }
+
+    const curSlots     = d.slots || {};
+    const curSlotIds   = new Set(Object.keys(curSlots));
+    const curWarriors  = new Set(Object.keys(d.warriors || {}));
+    const curSlotCount = curSlotIds.size;
+    const curLeagueName = _leagueName(d.league);
+
+    if (record.leagueName !== curLeagueName || record.slotCount !== curSlotCount) {
+        logPanel(
+            `⚠️ Снапшот из другой лиги: ${record.leagueName} (${record.slotCount} слотов) → ` +
+            `${curLeagueName} (${curSlotCount}). Восстанавливаю только существующие слоты.`, 'warn'
+        );
+    }
+
+    const payload = {};
+    let skippedSlot = 0, skippedWarrior = 0;
+    for (const [sid, uid] of Object.entries(record.slots || {})) {
+        if (!curSlotIds.has(sid)) { skippedSlot++; continue; }
+        if (!curWarriors.has(String(uid))) { skippedWarrior++; continue; }
+        payload[sid] = String(uid);
+    }
+    // слоты, которые сейчас заняты, но которых нет в снапшоте — освобождаем
+    for (const sid of curSlotIds) {
+        if (payload[sid] === undefined && curSlots[sid] && String(curSlots[sid]) !== '0') {
+            payload[sid] = null;
+        }
+    }
+
+    if (skippedSlot > 0)    logPanel(`ℹ️ Пропущено ${skippedSlot} слотов, которых нет в текущей лиге`, 'info');
+    if (skippedWarrior > 0) logPanel(`⚠️ Пропущено ${skippedWarrior} игроков не из текущего пула warriors`, 'warn');
+
+    const fillCount = Object.values(payload).filter(v => v !== null).length;
+    logPanel(`🏰 Восстанавливаю ${fillCount} слотов из снапшота...`, 'info');
+    const { ok, fail } = await fillFortification(payload);
+    logPanel(`🏰 Защита восстановлена: успешно ${ok}, ошибок ${fail}`, fail > 0 ? 'warn' : 'success');
+    return { ok, fail };
+}
+async function placeDefenseRandom() {
+    const d = await Caller.send('clanWarGetDefence');
+    if (!d) { logPanel('❌ clanWarGetDefence: пустой ответ', 'error'); return { ok: 0, fail: 0 }; }
+
+    const slots    = d.slots || {};
+    const warriors = Object.keys(d.warriors || {});
+    if (warriors.length === 0) {
+        logPanel('⚠️ Пул warriors пуст — некого ставить', 'warn');
+        return { ok: 0, fail: 0 };
+    }
+
+    // Разделяем пустые слоты по типу
+    const titanEmpty = [], heroEmpty = [], unknownEmpty = [];
+    for (const sid of Object.keys(slots)) {
+        const v = slots[sid];
+        if (v && String(v) !== '0') continue;
+        const sidNum = parseInt(sid, 10);
+        if (TITAN_SLOT_IDS.has(sidNum))      titanEmpty.push(sid);
+        else if (HERO_SLOT_IDS.has(sidNum))  heroEmpty.push(sid);
+        else                                  unknownEmpty.push(sid);
+    }
+    if (titanEmpty.length + heroEmpty.length + unknownEmpty.length === 0) {
+        logPanel('ℹ️ Свободных слотов нет — расставлять некуда', 'info');
+        return { ok: 0, fail: 0 };
+    }
+    if (unknownEmpty.length > 0) {
+        logPanel(`⚠️ Неизвестные слоты (${unknownEmpty.join(', ')}) — пропускаю`, 'warn');
+    }
+
+    logPanel(
+        `🎲 Случайная расстановка: titan=${titanEmpty.length}, hero=${heroEmpty.length}, ` +
+        `warriors=${warriors.length} (${_leagueName(d.league)} лига)`, 'info'
+    );
+
+    // Отдельный shuffle для каждого типа — каждый warrior получает 1 titan + 1 hero
+    const shuffledT = [...warriors].sort(() => Math.random() - 0.5);
+    const shuffledH = [...warriors].sort(() => Math.random() - 0.5);
+    const payload = {};
+    titanEmpty.forEach((sid, i) => { payload[sid] = shuffledT[i % shuffledT.length]; });
+    heroEmpty.forEach((sid, i)  => { payload[sid] = shuffledH[i % shuffledH.length]; });
+
+    const { ok, fail } = await fillFortification(payload);
+    logPanel(`🎲 Защита расставлена: успешно ${ok}, ошибок ${fail}`, fail > 0 ? 'warn' : 'success');
+
+    return { ok, fail };
+}
+async function handleRemoveDefense() {
+    const answer = await popup.confirm(
+        '⚠️ Снять всю защиту с ВГ?<br><br>' +
+        'Текущая расстановка будет сохранена в localStorage (перезапишет предыдущий снапшот).',
+        [
+            { msg: '✅ Снять и сохранить', result: 'yes', color: 'orange' },
+            { msg: 'Отмена',              result: 'no',  isCancel: true },
+        ]
+    );
+    if (answer !== 'yes') return;
+
+    createPanel(); cancelAutoClose();
+    setPanelTitle('🛡️ Снятие защиты ВГ...'); setProgress(10);
+
+    const saved = await saveDefenseLayout();
+    if (!saved) {
+        logPanel('⛔ Не удалось прочитать защиту — снятие отменено', 'error');
+        logPanel('ℹ️ Возможно, доступ к ВГ закрыт (за 1 час до старта).', 'info');
+        setProgress(100);
+        scheduleAutoClose();
+        return;
+    }
+
+    setProgress(40);
+    try {
+        await clearAllDefense();
+    } catch (e) {
+        logPanel(`❌ Ошибка снятия: ${e.message || e}`, 'error');
+        logPanel('ℹ️ Возможно, доступ к ВГ закрыт (за 1 час до старта).', 'info');
+    }
+    setProgress(100);
+    scheduleAutoClose();
+}
+
+async function handlePlaceDefense() {
+    createPanel(); cancelAutoClose();
+    setPanelTitle('🏰 Расстановка защиты ВГ...'); setProgress(10);
+
+    const record = loadDefenseSnapshot();
+    setProgress(30);
+
+    try {
+        if (record?.slots && Object.keys(record.slots).length > 0) {
+            logPanel(
+                `📂 Снапшот найден: ${Object.keys(record.slots).length} слотов, ` +
+                `${record.leagueName} лига (сохранён ${new Date(record.savedAt).toLocaleString('ru-RU')})`,
+                'success'
+            );
+            await placeDefenseFromLayout(record);
+        } else {
+            logPanel('📂 Сохранённой расстановки нет — случайная по свободным слотам', 'warn');
+            await placeDefenseRandom();
+        }
+    } catch (e) {
+        logPanel(`❌ Ошибка расстановки: ${e.message || e}`, 'error');
+        logPanel('ℹ️ Возможно, доступ к ВГ закрыт (за 1 час до старта).', 'info');
+    }
+    setProgress(100);
+    scheduleAutoClose();
+}
+/* ================================================================
 /  СОРТИРОВКА ПО НАЗВАНИЮ ЗДАНИЯ
 / ================================================================ */
     // Логический порядок зданий в игре (сверху вниз по карте)
@@ -3779,37 +4041,45 @@ style.textContent = `
         setTimeout(() => bindSettings(), 50);
         await popupPromise;
     }
-    async function showMainActionMenu() {
-        const canAssign = await canAssignTargets();
-        const buttons = [];
-        if (canAssign) {
-            buttons.push({ msg: '⚔️ Расставить ВГ', result: 'assign_wg', color: 'green' });
-            buttons.push({ msg: '❌ Снять ВГ', result: 'clear_wg', color: 'orange' });
-        }
-        buttons.push({ msg: '📋 Открыть панель', result: 'open_panel', color: 'brown' });
-        buttons.push({ msg: '⚙️ Настройки', result: 'settings', color: 'brown' });
-        let header = '<b style="color:#ffd24d;font-size:15px;">Выберите действие:</b>';
-        if (!canAssign) {
-            header += `<div style="color:#ff8a80;font-size:12px;margin-top:6px;">`;
-            header += `⚠️ Расстановка доступна только главе и генералам клана.<br>`;
-            header += `Ты можешь смотреть свои цели через «📌 Мои назначения» или «📋 Все назначения».`;
-            header += `</div>`;
-        }
-        const answer = await popup.confirm(header, buttons);
-        if (!answer) return;
-        if (answer === 'assign_wg') await autoAssignGuildTargets();
-        else if (answer === 'clear_wg') await clearAllAssignments();
-        else if (answer === 'settings') await showSettings();
-        else if (answer === 'open_panel') {
-            createPanel();
-            if (panel && panelMinimized) {
-                panelMinimized = false;
-                panel.classList.remove('minimized');
-                const minBtn = panel.querySelector('.hwh-cw-panel-btn[title="Свернуть/развернуть панель"]');
-                if (minBtn) minBtn.textContent = '➖';
-            }
+async function showMainActionMenu() {
+    const canAssign = await canAssignTargets();
+    const buttons = [];
+    if (canAssign) {
+        buttons.push({ msg: '⚔️ Расставить ВГ',                result: 'assign_wg',      color: 'green'  });
+        buttons.push({ msg: '❌ Снять ВГ',                       result: 'clear_wg',       color: 'orange' });
+        buttons.push({ msg: '🏰 Расставить защиту на ВГ',        result: 'place_defense',  color: 'green'  });
+        buttons.push({ msg: '🎲 Случайная расстановка защиты',   result: 'place_defense_random', color: 'brown'  });
+        buttons.push({ msg: '🛡️ Снять защиту на ВГ',            result: 'remove_defense', color: 'red'    });
+    }
+    buttons.push({ msg: '📋 Открыть панель', result: 'open_panel', color: 'brown' });
+    buttons.push({ msg: '⚙️ Настройки',      result: 'settings',   color: 'brown' });
+
+    let header = '<b style="color:#ffd24d;font-size:15px;">Выберите действие:</b>';
+    if (!canAssign) {
+        header += `<div style="color:#ff8a80;font-size:12px;margin-top:6px;">`;
+        header += `⚠️ Расстановка целей и защит доступна только главе и генералам клана.<br>`;
+        header += `Ты можешь смотреть свои цели через «📌 Мои назначения» или «📋 Все назначения».`;
+        header += `</div>`;
+    }
+
+    const answer = await popup.confirm(header, buttons);
+    if (!answer) return;
+    if (answer === 'assign_wg')            await autoAssignGuildTargets();
+    else if (answer === 'clear_wg')        await clearAllAssignments();
+    else if (answer === 'place_defense')   await handlePlaceDefense();
+    else if (answer === 'place_defense_random') await handlePlaceDefenseRandom();
+    else if (answer === 'remove_defense')  await handleRemoveDefense();
+    else if (answer === 'settings')        await showSettings();
+    else if (answer === 'open_panel') {
+        createPanel();
+        if (panel && panelMinimized) {
+            panelMinimized = false;
+            panel.classList.remove('minimized');
+            const minBtn = panel.querySelector('.hwh-cw-panel-btn[title="Свернуть/развернуть панель"]');
+            if (minBtn) minBtn.textContent = '➖';
         }
     }
+}
     /* ================================================================
 /  РЕГИСТРАЦИЯ КНОПОК И ХУК ЗАГРУЗКИ
 / ================================================================ */
