@@ -2,7 +2,7 @@
 // @name         HWHClanWarGuildAutoTarget
 // @name:ru      Авто-цели ВГ для гильдии (каскадный подбор целей)
 // @namespace    HWHClanWarGuildAutoTarget
-// @version      4.68
+// @version      4.69
 // @description  Automatically assigns Clan War targets to all guild members based on past full victories (+20 points). Shows building names instead of slot numbers. Caches replays in localStorage. Backup both history and replay cache to file. Accounts for pre-assigned targets. Logs team compositions in alternatives.
 // @description:ru Автоматически назначает цели в Войне Гильдий всем членам гильдии по истории полных побед (+20 очков). В логах показывает названия зданий вместо номеров слотов. Кэширует реплеи в localStorage. Бэкап истории и кэша реплеев в файл. Учитывает цели, уже назначенные генералом до запуска. Показывает составы пачек в альтернативных назначениях.
 // @author       emz13666, Nemo with AI
@@ -59,6 +59,12 @@
 // В серебре (слоты 1-30): 15 titan + 15 hero = 30
 const TITAN_SLOT_IDS = new Set([7,8,9,10,11,12,16,17,18,19,20,21,22,23,24,34,35,37,38,39]);
 const HERO_SLOT_IDS  = new Set([1,2,3,4,5,6,13,14,15,25,26,27,28,29,30,31,32,33,36,40]);
+    // === Пауза и ретраи для запросов реплеев ===
+const REPLAY_REQUEST_PAUSE_MS   = 80;      // пауза между запросами battleGetReplay
+const REPLAY_RETRY_DELAY_MS     = 5000;    // 5 сек перед повтором очереди в 🎲
+const REPLAY_OLD_THRESHOLD_DAYS = 14;       // старше 14 дней → можно писать 13%
+const WS_PING_TIMEOUT_MS        = 3000;     // таймаут ping
+const WS_WAIT_MAX_MS            = 60000;    // сколько ждём восстановления WS
 /* ================================================================
 /  НАСТРОЙКИ
 / ================================================================ */
@@ -171,6 +177,72 @@ const HERO_SLOT_IDS  = new Set([1,2,3,4,5,6,13,14,15,25,26,27,28,29,30,31,32,33,
 /  УТИЛИТЫ
 / ================================================================ */
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    // ================= WS-гейт =================
+async function isWsAlive(timeoutMs = WS_PING_TIMEOUT_MS) {
+    try {
+        const r = await Promise.race([
+            Caller.send({ name: 'clanWarGetInfo', args: {} }),  // ← было { method: 'ping' }
+            new Promise((_, rej) =>
+                setTimeout(() => rej(new Error('ping timeout')), timeoutMs)
+            ),
+        ]);
+        return r !== null && r !== undefined;
+    } catch (e) {
+        return false;
+    }
+}
+
+async function waitForWsAlive(maxWaitMs = WS_WAIT_MAX_MS) {
+    const start = Date.now();
+    let attempts = 0;
+    while (Date.now() - start < maxWaitMs) {
+        if (await isWsAlive()) {
+            if (attempts > 0) logDebug(`WS восстановлен после ${attempts} проверок`);
+            return true;
+        }
+        attempts++;
+        await sleep(2000);
+    }
+    return false;
+}
+
+// ================= Безопасный запрос реплея =================
+// 250 мс паузы + WS-гейт. Бросает исключение при неудаче.
+async function safeGetReplayRaw(replayId) {
+    await sleep(REPLAY_REQUEST_PAUSE_MS);
+    if (!(await isWsAlive())) {
+        logDebug(`safeGetReplayRaw(${replayId}): WS не активен, ждём...`);
+        if (!(await waitForWsAlive(WS_WAIT_MAX_MS))) {
+            throw new Error(`WS не восстановился за ${WS_WAIT_MAX_MS / 1000}с`);
+        }
+    }
+    const fresh = await Caller.send({ name: 'battleGetReplay', args: { id: replayId } });
+    if (!fresh || !fresh.replay) throw new Error('пустой ответ (replay=null)');
+    return fresh.replay;
+}
+
+// ================= Возраст реплея =================
+// replayId = nanoseconds since Unix epoch (19 цифр)
+//   ms = Number(replayId) / 1e6
+function getReplayAgeDays(replayId, history) {
+    const ts = Number(replayId);
+    if (Number.isFinite(ts) && ts > 1e18 && ts < 1e19) {
+        const ms = ts / 1e6;
+        const ageMs = Date.now() - ms;
+        if (ageMs >= 0 && ageMs < 10 * 365 * 86400000) {
+            return Math.floor(ageMs / 86400000);
+        }
+    }
+    const found = findBattleInHistory(history, replayId);
+    if (found?.battle?.time) {
+        const t = found.battle.time;
+        const ms = (typeof t === 'number' && t < 1e10) ? t * 1000 : new Date(t).getTime();
+        if (Number.isFinite(ms)) return Math.floor((Date.now() - ms) / 86400000);
+    }
+    return null;
+}
+
     async function calcProbability(battle, N = SIM_COUNT_PROBABILITY, yieldMs = SIM_YIELD_PROBABILITY_MS) {
         if (!battle || typeof globalThis.Calc !== 'function') return null;
         if (!battle.type && !battle.effects?.battleConfig) {
@@ -952,63 +1024,65 @@ async function handlePlaceDefense() {
     /* ================================================================
 /  ЗАГРУЗКА РЕПЛЕЯ
 / ================================================================ */
-    async function getReplayInfo(replayId) {
-        if (replayMemoryCache.has(replayId)) {
-            const cached = replayMemoryCache.get(replayId);
-            if (cached?.attackers?.[0]?.units?.length || cached?.defenders?.[0]?.units?.length) return cached;
-        }
-        const storageCache = await getReplayStorageCache();
-        const fromCache = storageCache[replayId];
-        if (fromCache?.attackers?.[0]?.units?.length || fromCache?.defenders?.[0]?.units?.length) {
-            replayMemoryCache.set(replayId, fromCache);
-            logDebug(`📼 Реплей ${replayId}: из кэша (полный)`);
-            return fromCache;
-        }
-        try {
-            const replay = await Caller.send({ name: 'battleGetReplay', args: { id: replayId } });
-            const result = { attackers: [], defenders: [] };
-            const pastAttackers = replay?.replay?.attackers;
-            if (pastAttackers) {
-                const list = Array.isArray(pastAttackers) ? pastAttackers : Object.values(pastAttackers);
-                if (list.length > 0) {
-                    const sig = extractPackSignature(list);
-                    if (sig) result.attackers.push({
-                        teamString: sig.heroes,
-                        heroes: sig.heroes, petId: sig.petId, favorStr: sig.favorStr, fullSig: sig.fullSig,
-                        teamNames: getTeamNamesString(list),
-                        units: extractUnitsInfo(list),
-                    });
-                }
-            }
-            const pastDefenders = replay?.replay?.defenders;
-            if (pastDefenders && pastDefenders.length > 0) {
-                for (const defTeam of pastDefenders) {
-                    const sig = extractPackSignature(defTeam);
-                    const teamType = getTeamType(defTeam);
-                    if (sig && teamType) result.defenders.push({
-                        teamString: sig.heroes,
-                        heroes: sig.heroes, petId: sig.petId, favorStr: sig.favorStr, fullSig: sig.fullSig,
-                        teamType,
-                        teamNames: getTeamNamesString(defTeam),
-                        units: extractUnitsInfo(defTeam),
-                    });
-                }
-            }
-            replayMemoryCache.set(replayId, result);
-            storageCache[replayId] = result;
-            replayStorageDirty = true;
-            dirtyReplayIds.add(replayId);
-            logDebug(`📼 Реплей ${replayId}: загружен с сервера и сохранён в кэш`);
-            return result;
-        } catch (e) {
-            logPanel(`Не удалось загрузить реплей ${replayId}`, 'warn');
-            return { attackers: [], defenders: [] };
+async function getReplayInfo(replayId) {
+    if (replayMemoryCache.has(replayId)) {
+        const cached = replayMemoryCache.get(replayId);
+        if (cached?.attackers?.[0]?.units?.length || cached?.defenders?.[0]?.units?.length) return cached;
+    }
+    const storageCache = await getReplayStorageCache();
+    const fromCache = storageCache[replayId];
+    if (fromCache?.attackers?.[0]?.units?.length || fromCache?.defenders?.[0]?.units?.length) {
+        replayMemoryCache.set(replayId, fromCache);
+        logDebug(`📼 Реплей ${replayId}: из кэша (полный)`);
+        return fromCache;
+    }
+    let replayRaw;
+    try {
+        replayRaw = await safeGetReplayRaw(replayId);
+    } catch (e) {
+        logDebug(`getReplayInfo(${replayId}): недоступен — ${e.message}`);
+        return null;
+    }
+    const replay = { replay: replayRaw };
+    const result = { attackers: [], defenders: [] };
+    const pastAttackers = replay.replay.attackers;
+    if (pastAttackers) {
+        const list = Array.isArray(pastAttackers) ? pastAttackers : Object.values(pastAttackers);
+        if (list.length > 0) {
+            const sig = extractPackSignature(list);
+            if (sig) result.attackers.push({
+                teamString: sig.heroes,
+                heroes: sig.heroes, petId: sig.petId, favorStr: sig.favorStr, fullSig: sig.fullSig,
+                teamNames: getTeamNamesString(list),
+                units: extractUnitsInfo(list),
+            });
         }
     }
+    const pastDefenders = replay.replay.defenders;
+    if (pastDefenders && pastDefenders.length > 0) {
+        for (const defTeam of pastDefenders) {
+            const sig = extractPackSignature(defTeam);
+            const teamType = getTeamType(defTeam);
+            if (sig && teamType) result.defenders.push({
+                teamString: sig.heroes,
+                heroes: sig.heroes, petId: sig.petId, favorStr: sig.favorStr, fullSig: sig.fullSig,
+                teamType,
+                teamNames: getTeamNamesString(defTeam),
+                units: extractUnitsInfo(defTeam),
+            });
+        }
+    }
+    replayMemoryCache.set(replayId, result);
+    storageCache[replayId] = result;
+    replayStorageDirty = true;
+    dirtyReplayIds.add(replayId);
+    logDebug(`📼 Реплей ${replayId}: загружен с сервера и сохранён в кэш`);
+    return result;
+}
     async function forceGetReplayUnits(replayId) {
         if (!replayId) return null;
         try {
-            const fresh = await Caller.send({ name: 'battleGetReplay', args: { id: replayId } });
+            const fresh = { replay: await safeGetReplayRaw(replayId) };
             const result = { attackerUnits: [], defenderUnits: [] };
             const att = fresh?.replay?.attackers;
             if (att) {
@@ -2007,6 +2081,10 @@ style.textContent = `
                     }
                     if (!ri) {
                         ri = await getReplayInfo(b.replayId);
+                        if (!ri) {
+                            skippedNoData++;
+                            continue;
+                        }
                         if (ri?.attackers?.[0]?.units?.length && ri?.defenders?.[0]?.units?.length) {
                             b.defenderPacks = ri.defenders.map(d => ({
                                 teamType: d.teamType, teamString: d.teamString,
@@ -2030,6 +2108,10 @@ style.textContent = `
                         }
                     }
                     ri = await getReplayInfo(b.replayId);
+                    if (!ri) {
+                        skippedNoData++;
+                        continue;
+                    }
                     defenders = ri.defenders;
                     newLoads++;
                     if (defenders.length > 0) {
@@ -2041,7 +2123,6 @@ style.textContent = `
                         enrichedCount++;
                         enrichedKeys.add(dayKey.trim());
                     }
-                    await sleep(100);
                 }
                 const attackerInfo = ri?.attackers?.[0] || {};
                 const ts = b.time ? new Date(b.time).getTime() : 0;
@@ -2092,7 +2173,7 @@ style.textContent = `
                 if (i % 10 === 0) setPanelTitle(`🔧 Обогащение кэша: ${i}/${rids.length} (ok: ${ok}, fail: ${fail})`);
             }
             try {
-                const fresh = await Caller.send({ name: 'battleGetReplay', args: { id: rid } });
+                const fresh = { replay: await safeGetReplayRaw(rid) };
                 const data = cache[rid] || { attackers: [], defenders: [] };
                 data.attackers = data.attackers || [];
                 data.defenders = data.defenders || [];
@@ -2138,7 +2219,7 @@ style.textContent = `
                 fail++;
                 logDebug(`enrich ${rid}: ${e.message}`);
             }
-            await sleep(isSilent ? 1500 : 80);
+            await sleep(isSilent ? 1500 : REPLAY_REQUEST_PAUSE_MS);
         }
         if (!isSilent) setProgress(100);
         await flushReplayCache();
@@ -2310,172 +2391,243 @@ style.textContent = `
             scheduleAutoClose();
         }
     }
-    async function toggleProbabilityCalc() {
-        if (probabilityCalcRunning) {
-            probabilityCalcCancelFlag = true;
-            logPanel('⏹️ Останавливаю расчёт вероятностей...', 'warn');
-            if (probabilityCalcBtn) {
-                probabilityCalcBtn.textContent = '…';
-                probabilityCalcBtn.disabled = true;
-                probabilityCalcBtn.title = 'Останавливаю...';
-            }
-            return;
-        }
-        if (replayLoadRunning) {
-            await popup.confirm(
-                '⚠️ Сейчас идёт загрузка реплеев кнопкой <b>🔧</b>.<br><br>' +
-                'Дождитесь окончания или остановите её повторным нажатием кнопки <b>🔧</b>.',
-                [{ msg: 'Ок', result: 0, color: 'green' }]
-            );
-            return;
-        }
-        probabilityCalcRunning = true;
-        probabilityCalcCancelFlag = false;
+async function toggleProbabilityCalc() {
+    if (probabilityCalcRunning) {
+        probabilityCalcCancelFlag = true;
+        logPanel('⏹️ Останавливаю расчёт вероятностей...', 'warn');
         if (probabilityCalcBtn) {
-            probabilityCalcBtn.textContent = '⏹️';
-            probabilityCalcBtn.title = 'Остановить расчёт вероятностей';
+            probabilityCalcBtn.textContent = '…';
             probabilityCalcBtn.disabled = true;
-            setTimeout(() => {
-                if (probabilityCalcBtn && probabilityCalcRunning) probabilityCalcBtn.disabled = false;
-            }, 800);
+            probabilityCalcBtn.title = 'Останавливаю...';
         }
-        createPanel();
-        cancelAutoClose();
-        setPanelTitle('🎲 Расчёт вероятностей...');
-        setProgress(0);
-        logPanel('🎲 Запуск расчёта вероятностей для боёв без шанса...', 'highlight');
-        logPanel('💡 Повторное нажатие кнопки 🎲 остановит расчёт', 'info');
+        return;
+    }
+    if (replayLoadRunning) {
+        await popup.confirm(
+            '⚠️ Сейчас идёт загрузка реплеев кнопкой <b>🔧</b>.<br><br>' +
+            'Дождитесь окончания или остановите её повторным нажатием кнопки <b>🔧</b>.',
+            [{ msg: 'Ок', result: 0, color: 'green' }]
+        );
+        return;
+    }
+    probabilityCalcRunning = true;
+    probabilityCalcCancelFlag = false;
+    if (probabilityCalcBtn) {
+        probabilityCalcBtn.textContent = '⏹️';
+        probabilityCalcBtn.title = 'Остановить расчёт вероятностей';
+        probabilityCalcBtn.disabled = true;
+        setTimeout(() => {
+            if (probabilityCalcBtn && probabilityCalcRunning) probabilityCalcBtn.disabled = false;
+        }, 800);
+    }
+    createPanel();
+    cancelAutoClose();
+    setPanelTitle('🎲 Расчёт вероятностей...');
+    setProgress(0);
+    logPanel('🎲 Запуск расчёта вероятностей для боёв без шанса...', 'highlight');
+    logPanel('💡 Повторное нажатие кнопки 🎲 остановит расчёт', 'info');
 
-        const SAVE_INTERVAL = 30; // сохраняем каждые 30 реплеев
+    const SAVE_INTERVAL = 30;
 
-        try {
-            await initStorage();
-            const history = await loadHistory();
+    try {
+        await initStorage();
+        const history = await loadHistory();
 
-            // Собираем бои без winProbability
-            const battlesToCalc = [];
-            for (const [key, battles] of Object.entries(history)) {
-                if (key.startsWith('sm_')) continue;
-                for (const b of battles) {
-                    if (isEmptyBattle(b)) continue;
-                    if (typeof b.winProbability === 'number') continue; // уже рассчитан
-                    battlesToCalc.push({ key, battle: b });
-                }
+        // ─── Собираем бои без winProbability ───
+        const battlesToCalc = [];
+        for (const [key, battles] of Object.entries(history)) {
+            if (key.startsWith('sm_')) continue;
+            for (const b of battles) {
+                if (isEmptyBattle(b)) continue;
+                if (typeof b.winProbability === 'number') continue;
+                battlesToCalc.push({ key, battle: b });
             }
+        }
+        battlesToCalc.sort((a, b) => compareHistoryKeys(b.key, a.key));
 
-            // Сортируем от новых к старым
-            battlesToCalc.sort((a, b) => compareHistoryKeys(b.key, a.key));
+        if (battlesToCalc.length === 0) {
+            logPanel('✅ Все бои уже имеют рассчитанный шанс победы', 'success');
+            setPanelTitle('✅ Готово (нечего считать)');
+            setProgress(100);
+            scheduleAutoClose();
+            return;
+        }
+        logPanel(`🎲 Найдено ${battlesToCalc.length} ${plural(battlesToCalc.length, ['бой', 'боя', 'боёв'])} без шанса`, 'info');
 
-            if (battlesToCalc.length === 0) {
-                logPanel('✅ Все бои уже имеют рассчитанный шанс победы', 'success');
-                setPanelTitle('✅ Готово (нечего считать)');
-                setProgress(100);
-                scheduleAutoClose();
-                return;
+        let processed = 0, calculated = 0, simFailed = 0, wsSkipped = 0;
+        const changedKeys = new Set();
+        const failed = [];   // { key, battle, replayId, dayLabel }
+
+        // ─────────── ФАЗА 1: первая попытка ───────────
+        logPanel('━━━ Фаза 1: первая попытка ━━━', 'highlight');
+        for (const { key, battle } of battlesToCalc) {
+            if (probabilityCalcCancelFlag) {
+                logPanel('⏹️ Остановлено пользователем (фаза 1)', 'warn');
+                break;
             }
+            processed++;
+            const replayId = String(battle.replayId);
+            const [seasonStr, dayStr] = key.split('_');
+            const dayLabel = formatDateFromSeasonDay(parseInt(seasonStr), parseInt(dayStr));
 
-            logPanel(`🎲 Найдено ${battlesToCalc.length} ${plural(battlesToCalc.length, ['бой', 'боя', 'боёв'])} без шанса`, 'info');
+            setProgress((processed / battlesToCalc.length) * 50);
+            setPanelTitle(`🎲 Ф1: ${processed}/${battlesToCalc.length} (ok: ${calculated}, отложено: ${failed.length})`);
 
-            let processed = 0;
-            let calculated = 0;
-            let unavailable = 0;
-            let simFailed = 0;
-            const changedKeys = new Set();
+            logPanel(`🎲 Пересчёт для replayId=${replayId} (день ${dayLabel})...`, 'info');
 
-            for (const { key, battle } of battlesToCalc) {
-                if (probabilityCalcCancelFlag) {
-                    logPanel('⏹️ Остановлено пользователем', 'warn');
-                    // Сохраняем изменения перед выходом
-                    if (changedKeys.size > 0) {
-                        await saveHistory(history, changedKeys);
-                        await flushReplayCache();
-                        logPanel(`💾 Сохранено при остановке: ${processed} ${plural(processed, ['бой', 'боя', 'боёв'])}`, 'info');
-                    }
-                    break;
-                }
-
-                processed++;
-                const replayId = String(battle.replayId);
-                const [seasonStr, dayStr] = key.split('_');
-                const dayLabel = formatDateFromSeasonDay(parseInt(seasonStr), parseInt(dayStr));
-
-                setProgress((processed / battlesToCalc.length) * 100);
-                setPanelTitle(`🎲 Расчёт: ${processed}/${battlesToCalc.length} (ok: ${calculated}, unavail: ${unavailable}, sim-fail: ${simFailed})`);
-
-                console.log(`[HWH CW Cascade] 🎲 Пересчёт для replayId=${replayId} (день ${dayLabel})`);
-                logPanel(`🎲 Пересчёт для replayId=${replayId} (день ${dayLabel})...`, 'info');
-
-                let replay = null;
-                try {
-                    const replayResp = await Caller.send({ name: 'battleGetReplay', args: { id: replayId } });
-                    replay = replayResp?.replay;
-                } catch (e) {
-                    logDebug(`Не удалось получить реплей ${replayId}: ${e.message}`);
-                }
-
-                if (!replay) {
-                    battle.winProbability = 0.13;
-                    unavailable++;
-                    logPanel(`⚠️ Реплей ${replayId} недоступен, записываю 13%`, 'warn');
-                } else {
-                    const prob = await calcProbability(replay, SIM_COUNT_PROBABILITY, SIM_YIELD_PROBABILITY_MS);
-                    if (typeof prob === 'number') {
-                        battle.winProbability = prob;
-                        calculated++;
-                        logPanel(`📊 Шанс победы ${replayId}: ${Math.round(prob * 100)}%`, 'info');
-                    } else {
-                        // Симуляция упала — пропускаем, НЕ записываем 0.13
-                        simFailed++;
-                        logPanel(`⚠️ Симуляция упала для ${replayId} — пропускаем`, 'warn');
-                    }
-                }
-
+            const ri = await getReplayInfo(replayId);   // внутри: 250мс + WS-гейт
+            if (!ri) {
+                failed.push({ key, battle, replayId, dayLabel });
+                wsSkipped++;
+                logPanel(`⏳ ${replayId} → в очередь на повтор`, 'info');
+                continue;
+            }
+            // ri содержит {attackers:[], defenders:[]} — но calcProbability ждёт battle-объект.
+            // Используем raw-реплей, чтобы не терять поля (type/effects и т.д.).
+            let replayForCalc = null;
+            try {
+                replayForCalc = await safeGetReplayRaw(replayId);
+            } catch (e) {
+                logDebug(`повторный fetch raw ${replayId}: ${e.message}`);
+            }
+            if (!replayForCalc) {
+                failed.push({ key, battle, replayId, dayLabel });
+                continue;
+            }
+            const prob = await calcProbability(replayForCalc, SIM_COUNT_PROBABILITY, SIM_YIELD_PROBABILITY_MS);
+            if (typeof prob === 'number') {
+                battle.winProbability = prob;
+                calculated++;
                 changedKeys.add(key.trim());
-
-                // Промежуточное сохранение каждые SAVE_INTERVAL реплеев
-                if (processed % SAVE_INTERVAL === 0) {
-                    await saveHistory(history, changedKeys);
-                    await flushReplayCache();
-                    logPanel(`💾 Промежуточное сохранение (${processed}/${battlesToCalc.length})`, 'info');
-                }
-
-                await sleep(50);
+                logPanel(`📊 Шанс победы ${replayId}: ${Math.round(prob * 100)}%`, 'info');
+            } else {
+                simFailed++;
+                logPanel(`⚠️ Симуляция упала для ${replayId} — пропускаем`, 'warn');
             }
 
-            // Финальное сохранение (если не было прерывания)
-            if (!probabilityCalcCancelFlag && changedKeys.size > 0) {
+            if (processed % SAVE_INTERVAL === 0) {
+                await saveHistory(history, changedKeys);
+                await flushReplayCache();
+                logPanel(`💾 Промежуточное сохранение (${processed}/${battlesToCalc.length})`, 'info');
+            }
+        }
+
+        // ─── Промежуточное сохранение после фазы 1 ───
+        if (changedKeys.size > 0) {
+            await saveHistory(history, changedKeys);
+            await flushReplayCache();
+        }
+
+        // ─────────── ФАЗА 2: повтор для очереди ───────────
+        let retried = 0, retryOk = 0, stuckTo13 = 0, stuckSkipped = 0;
+        if (failed.length > 0 && !probabilityCalcCancelFlag) {
+            logPanel('━━━ Фаза 2: повтор для отложенных ━━━', 'highlight');
+            logPanel(`🔄 Ожидание ${REPLAY_RETRY_DELAY_MS / 1000}с перед повтором (${failed.length} шт.)...`, 'info');
+            setPanelTitle(`🔄 Ф2: ожидание ${REPLAY_RETRY_DELAY_MS / 1000}с...`);
+
+            // Ждём фиксированно, чтобы дать серверу «остыть» от rate limit
+            const waitStart = Date.now();
+            while (Date.now() - waitStart < REPLAY_RETRY_DELAY_MS && !probabilityCalcCancelFlag) {
+                await sleep(1000);
+            }
+
+            if (probabilityCalcCancelFlag) {
+                logPanel('⏹️ Остановлено пользователем (до повтора)', 'warn');
+            } else {
+                const wsOk = await waitForWsAlive(WS_WAIT_MAX_MS);
+                if (!wsOk) {
+                    logPanel('⚠️ WS не восстановился за ' + (WS_WAIT_MAX_MS / 1000) + 'с — оставляю без 13%', 'warn');
+                } else {
+                    for (const item of failed) {
+                        if (probabilityCalcCancelFlag) break;
+                        retried++;
+                        setProgress(50 + (retried / failed.length) * 50);
+                        setPanelTitle(`🔄 Ф2: ${retried}/${failed.length} (ok: ${retryOk}, 13%: ${stuckTo13})`);
+
+                        logPanel(`🔄 Повтор для replayId=${item.replayId} (день ${item.dayLabel})...`, 'info');
+
+                        let replayForCalc = null;
+                        try {
+                            replayForCalc = await safeGetReplayRaw(item.replayId);
+                        } catch (e) {
+                            logDebug(`повтор ${item.replayId}: ${e.message}`);
+                        }
+
+                        if (replayForCalc) {
+                            const prob = await calcProbability(replayForCalc, SIM_COUNT_PROBABILITY, SIM_YIELD_PROBABILITY_MS);
+                            if (typeof prob === 'number') {
+                                item.battle.winProbability = prob;
+                                retryOk++;
+                                changedKeys.add(item.key.trim());
+                                logPanel(`📊 Шанс победы ${item.replayId}: ${Math.round(prob * 100)}% (повтор)`, 'info');
+                                continue;
+                            }
+                            // Симуляция упала — пропускаем (не ставим 13%)
+                            simFailed++;
+                            logPanel(`⚠️ Симуляция упала для ${item.replayId} (повтор) — пропускаем`, 'warn');
+                            continue;
+                        }
+
+                        // Всё ещё недоступен — решаем по возрасту
+                        const ageDays = getReplayAgeDays(item.replayId, history);
+                        if (ageDays !== null && ageDays > REPLAY_OLD_THRESHOLD_DAYS) {
+                            item.battle.winProbability = 0.13;
+                            stuckTo13++;
+                            changedKeys.add(item.key.trim());
+                            logPanel(
+                                `⚠️ ${item.replayId}: недоступен, старый (${ageDays} дн.) — записываю 13%`,
+                                'warn'
+                            );
+                        } else {
+                            stuckSkipped++;
+                            logPanel(
+                                `⚠️ ${item.replayId}: недоступен, свежий (${ageDays ?? '?'} дн.) — НЕ пишу 13%, повторим позже`,
+                                'warn'
+                            );
+                        }
+                    }
+                }
+            }
+            // финальное сохранение после фазы 2
+            if (changedKeys.size > 0) {
                 await saveHistory(history, changedKeys);
                 await flushReplayCache();
             }
-
-            logPanel(
-`🏁 Итог расчёта: обработано ${processed}, ` +
-`рассчитано: ${calculated}, ` +
-`недоступно: ${unavailable} (→13%), ` +
-`симуляция упала: ${simFailed} (пропущено)`,
-                'success'
-            );
-
-            if (probabilityCalcCancelFlag) {
-                setPanelTitle('⏹️ Остановлено');
-            } else {
-                setPanelTitle('✅ Расчёт завершён');
-            }
-            setProgress(100);
-        } catch (e) {
-            logPanel('❌ Ошибка расчёта вероятностей: ' + e.message, 'error');
-            setPanelTitle('❌ Ошибка');
-        } finally {
-            probabilityCalcRunning = false;
-            probabilityCalcCancelFlag = false;
-            if (probabilityCalcBtn) {
-                probabilityCalcBtn.textContent = '🎲';
-                probabilityCalcBtn.disabled = false;
-                probabilityCalcBtn.title = 'Рассчитать вероятности для боёв без шанса (повторное нажатие — остановка)';
-            }
-            scheduleAutoClose();
         }
+
+        // ─────────── Итог ───────────
+        logPanel(
+`🏁 Итог расчёта:\n` +
+`  • обработано в фазе 1: ${processed}\n` +
+`  • рассчитано: ${calculated}\n` +
+`  • отложено на повтор: ${failed.length}\n` +
+`  • повторено: ${retried}, успешно: ${retryOk}\n` +
+`  • осталось недоступно (старые >${REPLAY_OLD_THRESHOLD_DAYS} дн.): ${stuckTo13} → записано 13%\n` +
+`  • осталось недоступно (свежие, НЕ записано): ${stuckSkipped}\n` +
+`  • симуляция упала: ${simFailed}`,
+            'success'
+        );
+
+        if (probabilityCalcCancelFlag) {
+            setPanelTitle('⏹️ Остановлено');
+        } else {
+            setPanelTitle('✅ Расчёт завершён');
+        }
+        setProgress(100);
+    } catch (e) {
+        logPanel('❌ Ошибка расчёта вероятностей: ' + e.message, 'error');
+        setPanelTitle('❌ Ошибка');
+    } finally {
+        probabilityCalcRunning = false;
+        probabilityCalcCancelFlag = false;
+        if (probabilityCalcBtn) {
+            probabilityCalcBtn.textContent = '🎲';
+            probabilityCalcBtn.disabled = false;
+            probabilityCalcBtn.title = 'Рассчитать вероятности для боёв без шанса (повторное нажатие — остановка)';
+        }
+        scheduleAutoClose();
     }
+}
     /* ================================================================
 /  ГИДРАТАЦИЯ СТАРЫХ НАЗНАЧЕНИЙ
 / ================================================================ */
